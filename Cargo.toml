@@ -1,0 +1,40 @@
+[package]
+name = "seeder"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "A pure-Rust BitTorrent client for easy friend-to-friend sharing of large files via magnet links"
+authors = ["Soham Zemse <soham@zemse.in>"]
+license = "Apache-2.0"
+repository = "https://github.com/zemse/seeder"
+default-run = "seeder"
+
+[[bin]]
+name = "seeder"
+path = "src/main.rs"
+
+[dependencies]
+# CLI
+clap = { version = "4", features = ["derive", "env"] }
+
+# async runtime (daemon + engine; main is async from the start)
+tokio = { version = "1", features = ["full"] }
+
+# config / paths
+directories = "6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.9"
+humantime = "2"
+
+# errors
+anyhow = "1"
+thiserror = "2"
+
+# logging
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-appender = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

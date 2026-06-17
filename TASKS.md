@@ -1,0 +1,63 @@
+# TASKS
+
+Backlog for `seeder`. Milestones mirror PLAN.md; check an item off only when it
+is verifiably done (built/tested/observed). See PLAN.md for full detail.
+
+## M0 — Skeleton
+- [x] `cargo init` (Rust 2021, `main` branch), `seeder` binary
+- [x] `clap` (derive) CLI scaffold — all subcommands stubbed
+- [x] `~/.seeder/` layout + `$SEEDER_HOME` override (`paths.rs`)
+- [x] Config load/save: TOML round-trip of `config.toml` (`config.rs`, atomic write)
+- [x] `tracing` logging scaffold (`logging.rs`; file sink wired in M1)
+- [x] **Done:** `seeder --help`, `version`, `config get/set/list` work; config round-trips
+
+## M1 — Daemon + IPC
+- [ ] `seederd` HTTP/JSON over `axum` + `tokio::net::UnixListener` (`run/seeder.sock`, `0600`)
+- [ ] Endpoints: add, ls, status, pause/resume, remove, info, share, health, shutdown
+- [ ] SSE / chunked live-stats stream endpoint
+- [ ] Auto-start-on-first-command: connect → spawn detached (`setsid`) → readiness poll
+- [ ] Single-instance lock (flock-on-pidfile)
+- [ ] Graceful shutdown (`tokio::signal` → `CancellationToken` → unlink socket/PID)
+- [ ] `seeder daemon start/stop/status/restart`
+
+## M2 — Engine wired through the daemon
+- [ ] Embed librqbit `Session` (DHT, persistence, `listen_port_range`)
+- [ ] `add` / `share` / `ls` / `status` / pause / resume / remove(+data)
+- [ ] Resume across daemon restarts (fastresume)
+- [ ] Stats sampler → `data/stats.db` (SQLite, reset-safe cumulative down/up)
+- [ ] `seeder stats` command
+
+## M3 — TUI
+- [ ] Home: tabs + sidebar + sortable table + inline progress bars
+- [ ] Detail inspector: Overview / Files / Peers / Trackers
+- [ ] Full mouse: hit-testing, click-select, header sort, wheel scroll
+- [ ] Live updates via SSE stats stream
+- [ ] Add-magnet popup; stats in top bar + Overview chart
+
+## M4 — NAT traversal
+- [ ] UPnP (`igd-next`) + PCP/NAT-PMP (`crab-nat`) at startup + lease renewal
+- [ ] Surface mapped port + reachability in UI
+- [ ] IPv6 dual-stack listener
+- [ ] CGNAT detection (WAN-IP vs public-IP) banner
+- [ ] Confirm DHT + PEX + LSD active
+
+## M5 — Relay role (public seed)
+- [ ] `relay start/stop/status` toggling the daemon relay role
+- [ ] `relay config get/set/list/edit` → `[relay]`
+- [ ] On enable: bind public + advertise announce_ip, disable UPnP + idle-shutdown
+- [ ] Apply retention + egress_cap + allow list
+
+## M6 — Hard-NAT (stretch)
+- [ ] Spike BEP 55 holepunch on librqbit-utp
+- [ ] BEP 55 holepunch over µTP
+- [ ] TURN-style live byte relay for double-CGNAT
+- [ ] Web-seed (BEP 19) fallback
+
+## M7 — Polish
+- [ ] QR code for magnets + clipboard copy
+- [ ] Bandwidth limits (global + per-torrent)
+- [ ] Completion notifications
+- [ ] File-selection UI (per-file priority)
+- [ ] `ls --filter` stig-style expression language
+- [ ] Packaging: prebuilt macOS + Linux binaries; whitelist files for crates.io
+- [ ] README quickstart
