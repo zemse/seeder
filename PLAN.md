@@ -415,14 +415,14 @@ replacing librqbit's bundled DHT. Don't pull speculatively.)
 - [ ] **Done:** `seeder <magnet>` downloads & `seeder share <dir>` seeds between two LAN machines;
       all-time down/up totals survive a daemon restart
 
-### M3 — TUI
-- [ ] Home: tabs + collapsible sidebar + sortable table + inline progress bars
-- [ ] Detail inspector: Overview / Files / Peers / Trackers tabs
-- [ ] **Full mouse**: `Rect`-store hit-testing, click-to-select row, header-click sort, wheel scroll,
+### M3 — TUI ✅
+- [x] Home: tabs + collapsible sidebar + sortable table + inline progress bars
+- [x] Detail inspector: Overview / Files / Peers / Trackers tabs
+- [x] **Full mouse**: `Rect`-store hit-testing, click-to-select row, header-click sort, wheel scroll,
       clickable tabs/sidebar/keybar
-- [ ] Live updates via the SSE stats stream
-- [ ] Add-magnet popup (`Clear`+`Block`+`tui-input`)
-- [ ] Surface stats: global ↓/↑/ratio in top bar; per-torrent down/up/ratio + speed `Chart` in Overview
+- [x] Live updates via the SSE stats stream
+- [x] Add-magnet popup (`Clear`+`Block`+`tui-input`)
+- [x] Surface stats: global ↓/↑/ratio in top bar; per-torrent down/up/ratio + speed `Chart` in Overview
 - [ ] **Done:** entire share/get/manage flow driveable from the TUI with mouse + keyboard
 
 ### M4 — NAT traversal

@@ -27,12 +27,12 @@ is verifiably done (built/tested/observed). See PLAN.md for full detail.
 - [x] Stats sampler → `data/stats.db` (SQLite, reset-safe cumulative down/up)
 - [x] `seeder stats` command
 
-## M3 — TUI
-- [ ] Home: tabs + sidebar + sortable table + inline progress bars
-- [ ] Detail inspector: Overview / Files / Peers / Trackers
-- [ ] Full mouse: hit-testing, click-select, header sort, wheel scroll
-- [ ] Live updates via SSE stats stream
-- [ ] Add-magnet popup; stats in top bar + Overview chart
+## M3 — TUI ✅
+- [x] Home: tabs + sidebar + sortable table + inline progress bars
+- [x] Detail inspector: Overview / Files / Peers / Trackers
+- [x] Full mouse: hit-testing, click-select, header sort, wheel scroll
+- [x] Live updates via SSE stats stream
+- [x] Add-magnet popup; stats in top bar + Overview chart
 
 ## M4 — NAT traversal
 - [ ] UPnP (`igd-next`) + PCP/NAT-PMP (`crab-nat`) at startup + lease renewal
