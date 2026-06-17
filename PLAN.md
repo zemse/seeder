@@ -7,6 +7,13 @@ libraries, drone footage, >10 GB) via magnet links — no paid host. Ships as a 
 See `RESEARCH.md` for the protocol, NAT, GUI-design, and daemon-architecture research behind
 these choices.
 
+> **Status:** M0–M5 and M7 implemented and verified; M6 (hard-NAT) delivered as a
+> scoping spike with the engine-blocked items deferred (`docs/hard-nat-spike.md`).
+> Engine pinned to **librqbit 8.1.1** (TCP-only; no µTP/BEP55/BEP19 — see spike).
+> 52 unit tests; two-instance transfers, stats persistence, NAT/STUN, relay
+> egress-cap, and the TUI all verified end-to-end. See `TASKS.md` for the
+> per-item checklist.
+
 ---
 
 ## Product shape
