@@ -14,6 +14,8 @@ mod logging;
 mod paths;
 mod protocol;
 mod stats_store;
+mod tui;
+mod util;
 
 use std::time::Duration;
 
@@ -24,6 +26,7 @@ use crate::cli::{Cli, Command, ConfigCommand, DaemonCommand};
 use crate::client::DaemonClient;
 use crate::config::Config;
 use crate::paths::Paths;
+use crate::util::{human_bytes, ratio};
 
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
@@ -479,33 +482,8 @@ async fn cmd_stats(paths: &Paths, args: cli::StatsArgs) -> Result<()> {
     Ok(())
 }
 
-async fn cmd_tui(_paths: &Paths) -> Result<()> {
-    not_yet_implemented()
-}
-
-/// Format a byte count in binary units (KiB/MiB/…).
-fn human_bytes(n: u64) -> String {
-    const UNITS: [&str; 6] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
-    let mut v = n as f64;
-    let mut u = 0;
-    while v >= 1024.0 && u < UNITS.len() - 1 {
-        v /= 1024.0;
-        u += 1;
-    }
-    if u == 0 {
-        format!("{n} B")
-    } else {
-        format!("{v:.1} {}", UNITS[u])
-    }
-}
-
-/// Upload/download ratio as a short string (`∞` when nothing downloaded).
-fn ratio(down: u64, up: u64) -> String {
-    if down == 0 {
-        "∞".to_string()
-    } else {
-        format!("{:.2}", up as f64 / down as f64)
-    }
+async fn cmd_tui(paths: &Paths) -> Result<()> {
+    tui::run(paths).await
 }
 
 fn not_yet_implemented() -> Result<()> {
