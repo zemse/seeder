@@ -84,6 +84,40 @@ pub fn parse_size_bytes(s: &str) -> Option<u64> {
     Some((value * mult) as u64)
 }
 
+/// Copy `text` to the system clipboard via the platform CLI tool. Returns true
+/// on success. Best-effort: no GUI dependency, and a missing tool just fails.
+pub fn clipboard_copy(text: &str) -> bool {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    // Candidate clipboard writers in preference order (macOS, Wayland, X11).
+    let candidates: &[(&str, &[&str])] = &[
+        ("pbcopy", &[]),
+        ("wl-copy", &[]),
+        ("xclip", &["-selection", "clipboard"]),
+    ];
+
+    for (cmd, args) in candidates {
+        let child = Command::new(cmd)
+            .args(*args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        if let Ok(mut child) = child {
+            if let Some(mut stdin) = child.stdin.take() {
+                if stdin.write_all(text.as_bytes()).is_ok() {
+                    drop(stdin);
+                    if child.wait().map(|s| s.success()).unwrap_or(false) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

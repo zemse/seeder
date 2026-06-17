@@ -32,6 +32,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/torrents/{id}/resume", post(resume))
         .route("/torrents/{id}/magnet", get(magnet))
         .route("/torrents/{id}/stats", get(torrent_stats))
+        .route("/torrents/{id}/files", post(set_files))
         .route("/share", post(share))
         .route("/relay/start", post(relay_start))
         .route("/relay/stop", post(relay_stop))
@@ -239,6 +240,15 @@ async fn magnet(
 ) -> ApiResult<Json<serde_json::Value>> {
     let magnet = s.engine.magnet(&id)?;
     Ok(Json(serde_json::json!({ "magnet": magnet })))
+}
+
+async fn set_files(
+    State(s): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<crate::protocol::FileSelectRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    s.engine.set_files(&id, &req.changes).await?;
+    Ok(Json(serde_json::json!({ "ok": true })))
 }
 
 async fn stats(State(s): State<Arc<AppState>>) -> Json<GlobalStats> {

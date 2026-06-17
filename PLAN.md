@@ -449,14 +449,14 @@ replacing librqbit's bundled DHT. Don't pull speculatively.)
 - [~] Web-seed (BEP 19) — BLOCKED: librqbit 8.1 has no url-list support. See spike.
 - [~] **Done (practical):** double-NAT covered by the M5 relay; live holepunch/TURN deferred (see spike)
 
-### M7 — Polish
-- [ ] QR code for magnets + clipboard copy
-- [ ] Bandwidth limits (global + per-torrent)
-- [ ] Completion notifications
-- [ ] File-selection UI (per-file priority)
-- [ ] `ls --filter` stig-style expression language
-- [ ] Packaging: prebuilt macOS + Linux binaries; whitelist files for any crates.io publish
-- [ ] README quickstart
+### M7 — Polish ✅
+- [x] QR code for magnets + clipboard copy
+- [x] Bandwidth limits — global done (live, config.limits); per-torrent partial (librqbit sets per-torrent only at add time)
+- [x] Completion notifications
+- [x] File-selection UI (per-file priority)
+- [x] `ls --filter` stig-style expression language
+- [x] Packaging: prebuilt macOS + Linux binaries; whitelist files for any crates.io publish
+- [x] README quickstart
 
 ---
 

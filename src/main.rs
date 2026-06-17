@@ -10,8 +10,10 @@ mod client;
 mod config;
 mod daemon;
 mod engine;
+mod filter;
 mod logging;
 mod nat;
+mod notify;
 mod paths;
 mod protocol;
 mod stats_store;
@@ -71,14 +73,14 @@ async fn run(cli: Cli) -> Result<()> {
         // The internal detached-daemon entrypoint.
         Command::DaemonForeground => daemon::run_foreground(paths).await,
 
-        Command::Ls(_) => cmd_ls(&paths).await,
+        Command::Ls(args) => cmd_ls(&paths, args).await,
         Command::Status(args) => cmd_status(&paths, args.watch).await,
 
         Command::Add(args) => cmd_add(&paths, args).await,
         Command::Share(args) => cmd_share(&paths, args).await,
         Command::Info { id } => cmd_info(&paths, &id).await,
         Command::Stats(args) => cmd_stats(&paths, args).await,
-        Command::Magnet { id } => cmd_magnet(&paths, &id).await,
+        Command::Magnet { id, qr, copy } => cmd_magnet(&paths, &id, qr, copy).await,
         Command::Files(args) => cmd_files(&paths, args).await,
         Command::Pause { id } => cmd_pause(&paths, &id, true).await,
         Command::Resume { id } => cmd_pause(&paths, &id, false).await,
@@ -234,23 +236,63 @@ async fn wait_until_down(paths: &Paths) {
     }
 }
 
-/// `seeder ls` — list torrents (auto-starts the daemon).
-async fn cmd_ls(paths: &Paths) -> Result<()> {
+/// `seeder ls [--filter EXPR] [--sort KEY] [--json]`.
+async fn cmd_ls(paths: &Paths, args: cli::LsArgs) -> Result<()> {
     let client = DaemonClient::ensure_running(paths).await?;
-    let list = client.list_torrents().await?;
-    if list.torrents.is_empty() {
+    let mut torrents = client.list_torrents().await?.torrents;
+
+    // Filter (stig-style expression language).
+    if let Some(expr) = &args.filter {
+        let f = filter::Filter::parse(expr)?;
+        torrents.retain(|t| f.matches(t));
+    }
+
+    // Sort.
+    if let Some(key) = &args.sort {
+        sort_torrents(&mut torrents, key)?;
+    }
+
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&torrents)?);
+        return Ok(());
+    }
+
+    if torrents.is_empty() {
         println!("no torrents");
         return Ok(());
     }
-    println!("{:<40} {:>10} {:>6}  {}", "NAME", "SIZE", "PROG", "STATE");
-    for t in &list.torrents {
+    println!(
+        "{:<40} {:>10} {:>6}  {:<12} {:>10} {:>10}",
+        "NAME", "SIZE", "PROG", "STATE", "DOWN", "UP"
+    );
+    for t in &torrents {
         println!(
-            "{:<40} {:>10} {:>5.0}%  {:?}",
+            "{:<40} {:>10} {:>5.0}%  {:<12} {:>10} {:>10}",
             truncate(&t.name, 40),
-            t.size_bytes,
+            human_bytes(t.size_bytes),
             t.progress * 100.0,
-            t.state
+            format!("{:?}", t.state),
+            format!("{}/s", human_bytes(t.down_bps)),
+            format!("{}/s", human_bytes(t.up_bps)),
         );
+    }
+    Ok(())
+}
+
+/// Sort torrents in place by a column key (descending for rate/size/progress,
+/// ascending for name).
+fn sort_torrents(torrents: &mut [protocol::TorrentSummary], key: &str) -> Result<()> {
+    match key {
+        "name" => torrents.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
+        "size" => torrents.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes)),
+        "progress" => torrents.sort_by(|a, b| {
+            b.progress
+                .partial_cmp(&a.progress)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        }),
+        "down" => torrents.sort_by(|a, b| b.down_bps.cmp(&a.down_bps)),
+        "up" => torrents.sort_by(|a, b| b.up_bps.cmp(&a.up_bps)),
+        other => anyhow::bail!("unknown sort key {other:?} (name|size|progress|down|up)"),
     }
     Ok(())
 }
@@ -466,19 +508,61 @@ async fn cmd_info(paths: &Paths, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// `seeder magnet <id>`.
-async fn cmd_magnet(paths: &Paths, id: &str) -> Result<()> {
+/// `seeder magnet <id> [--qr] [--copy]`.
+async fn cmd_magnet(paths: &Paths, id: &str, qr: bool, copy: bool) -> Result<()> {
     let client = DaemonClient::ensure_running(paths).await?;
-    println!("{}", client.magnet(id).await?);
+    let magnet = client.magnet(id).await?;
+    println!("{magnet}");
+    if qr {
+        match render_qr(&magnet) {
+            Ok(art) => println!("\n{art}"),
+            Err(e) => eprintln!("could not render QR: {e}"),
+        }
+    }
+    if copy {
+        if util::clipboard_copy(&magnet) {
+            eprintln!("copied to clipboard");
+        } else {
+            eprintln!("clipboard copy failed (no pbcopy/wl-copy/xclip)");
+        }
+    }
     Ok(())
 }
 
-/// `seeder files <id>` — list files (priority setting lands in M7).
+/// Render a string as a unicode QR code (two rows per character cell).
+fn render_qr(data: &str) -> Result<String> {
+    use qrcode::render::unicode;
+    use qrcode::QrCode;
+    let code = QrCode::new(data.as_bytes()).map_err(|e| anyhow::anyhow!("{e}"))?;
+    Ok(code.render::<unicode::Dense1x2>().quiet_zone(true).build())
+}
+
+/// `seeder files <id> [--only REGEX] [--priority IDX:LEVEL]` — list/select files.
 async fn cmd_files(paths: &Paths, args: cli::FilesArgs) -> Result<()> {
-    if !args.priority.is_empty() {
-        anyhow::bail!("setting per-file priority is not implemented yet (M7)");
-    }
     let client = DaemonClient::ensure_running(paths).await?;
+
+    // Apply any `--priority IDX:LEVEL` changes first. librqbit has no priority
+    // tiers, so `skip` excludes a file and any other level includes it.
+    if !args.priority.is_empty() {
+        let mut changes = Vec::new();
+        for spec in &args.priority {
+            let (idx, level) = spec
+                .split_once(':')
+                .ok_or_else(|| anyhow::anyhow!("priority must be IDX:LEVEL, got {spec:?}"))?;
+            let idx: usize = idx
+                .parse()
+                .map_err(|_| anyhow::anyhow!("bad file index {idx:?}"))?;
+            let include = match level.to_ascii_lowercase().as_str() {
+                "skip" | "none" | "0" => false,
+                "normal" | "high" | "max" | "1" => true,
+                other => anyhow::bail!("unknown level {other:?} (skip|normal|high|max)"),
+            };
+            changes.push((idx, include));
+        }
+        client.set_files(&args.id, changes).await?;
+        println!("updated {} file selection(s)", args.priority.len());
+    }
+
     let info = client.info(&args.id).await?;
     let filter = args.only.as_deref();
     for f in &info.files {

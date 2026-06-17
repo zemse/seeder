@@ -7,7 +7,19 @@ description = "A pure-Rust BitTorrent client for easy friend-to-friend sharing o
 authors = ["Soham Zemse <soham@zemse.in>"]
 license = "Apache-2.0"
 repository = "https://github.com/zemse/seeder"
+readme = "README.md"
+keywords = ["bittorrent", "p2p", "tui", "magnet", "file-sharing"]
+categories = ["command-line-utilities", "network-programming"]
 default-run = "seeder"
+
+# Whitelist what ships to the registry (never blacklist). Verify with
+# `cargo package --list` before publishing.
+include = [
+    "src/**/*.rs",
+    "Cargo.toml",
+    "README.md",
+    "docs/**/*.md",
+]
 
 [[bin]]
 name = "seeder"
@@ -65,6 +77,9 @@ crossterm = { version = "0.29", features = ["event-stream"] }
 # NAT traversal beyond librqbit's built-in UPnP
 igd-next = { version = "0.17", features = ["aio_tokio"] }
 crab_nat = "0.7"
+
+# QR codes for sharing magnets in the terminal
+qrcode = { version = "0.14", default-features = false }
 
 [dev-dependencies]
 tempfile = "3"
