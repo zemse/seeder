@@ -41,10 +41,10 @@ is verifiably done (built/tested/observed). See PLAN.md for full detail.
 - [x] CGNAT detection (WAN-IP vs public-IP) banner
 - [x] Confirm DHT + PEX + LSD active
 
-## M5 — Relay role (public seed)
-- [ ] `relay start/stop/status` toggling the daemon relay role
-- [ ] `relay config get/set/list/edit` → `[relay]`
-- [ ] On enable: bind public + advertise announce_ip, disable UPnP + idle-shutdown
+## M5 — Relay role (public seed) ✅
+- [x] `relay start/stop/status` toggling the daemon relay role
+- [x] `relay config get/set/list/edit` → `[relay]`
+- [x] On enable: bind public + advertise announce_ip, disable UPnP + idle-shutdown
 - [ ] Apply retention + egress_cap + allow list
 
 ## M6 — Hard-NAT (stretch)

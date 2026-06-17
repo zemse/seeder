@@ -84,10 +84,79 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Resume { id } => cmd_pause(&paths, &id, false).await,
         Command::Remove { id, with_data } => cmd_remove(&paths, &id, with_data).await,
 
-        // recheck has no direct librqbit entrypoint yet; relay is M5.
+        Command::Relay(c) => cmd_relay(&paths, c).await,
+
+        // recheck has no direct librqbit entrypoint yet.
         Command::Recheck { .. } => not_yet_implemented(),
-        Command::Relay(_) => not_yet_implemented(),
     }
+}
+
+/// `seeder relay start|stop|status` and `relay config …`.
+async fn cmd_relay(paths: &Paths, cmd: cli::RelayCommand) -> Result<()> {
+    use cli::RelayCommand;
+    match cmd {
+        RelayCommand::Start => {
+            let client = DaemonClient::ensure_running(paths).await?;
+            let s = client.relay_start().await?;
+            println!("relay enabled");
+            print_relay_status(&s);
+            Ok(())
+        }
+        RelayCommand::Stop => {
+            match DaemonClient::connect_existing(paths).await {
+                Some(c) => {
+                    let s = c.relay_stop().await?;
+                    println!("relay disabled");
+                    print_relay_status(&s);
+                }
+                None => println!("daemon not running"),
+            }
+            Ok(())
+        }
+        RelayCommand::Status => {
+            match DaemonClient::connect_existing(paths).await {
+                Some(c) => print_relay_status(&c.relay_status().await?),
+                None => println!("daemon not running"),
+            }
+            Ok(())
+        }
+        // `relay config <…>` edits the [relay] section: prefix keys with `relay.`.
+        RelayCommand::Config(c) => cmd_config_prefixed(paths, c, "relay.").await,
+    }
+}
+
+fn print_relay_status(s: &protocol::RelayStatus) {
+    println!("  enabled:    {}", s.enabled);
+    println!(
+        "  announce:   {}",
+        if s.announce_ip.is_empty() {
+            "(auto)"
+        } else {
+            &s.announce_ip
+        }
+    );
+    println!("  bind:       {}", s.bind);
+    println!("  torrents:   {}", s.num_torrents);
+    println!(
+        "  egress:     {} used{}{}",
+        human_bytes(s.egress_used),
+        s.egress_cap
+            .map(|c| format!(" / {} cap", human_bytes(c)))
+            .unwrap_or_default(),
+        if s.egress_capped {
+            "  ⚠ CAP REACHED (seeding halted)"
+        } else {
+            ""
+        },
+    );
+    println!(
+        "  allow:      {}",
+        if s.allow.is_empty() {
+            "(anyone with the magnet)".to_string()
+        } else {
+            s.allow.join(", ")
+        }
+    );
 }
 
 /// `seeder daemon start|stop|status|restart`.
@@ -223,43 +292,55 @@ fn print_global_stats(s: &protocol::GlobalStats) {
 }
 
 /// `seeder config get|set|list|edit`.
+async fn cmd_config(paths: &Paths, cmd: ConfigCommand) -> Result<()> {
+    cmd_config_prefixed(paths, cmd, "").await
+}
+
+/// Shared config command implementation; `prefix` (e.g. `"relay."`) namespaces
+/// keys so `relay config set announce_ip …` targets `relay.announce_ip`.
 ///
 /// When the daemon is running, mutations route through it (it is the sole
 /// writer). When it is down, we read/write the file directly — the daemon will
 /// load the file on its next start.
-async fn cmd_config(paths: &Paths, cmd: ConfigCommand) -> Result<()> {
+async fn cmd_config_prefixed(paths: &Paths, cmd: ConfigCommand, prefix: &str) -> Result<()> {
     let path = paths.config_file();
     let daemon = DaemonClient::connect_existing(paths).await;
+    let load = || async {
+        match &daemon {
+            Some(c) => c.get_config().await,
+            None => Config::load(&path),
+        }
+    };
 
     match cmd {
         ConfigCommand::List => {
-            let cfg = match &daemon {
-                Some(c) => c.get_config().await?,
-                None => Config::load(&path)?,
-            };
-            print!("{}", toml::to_string_pretty(&cfg)?);
+            let cfg = load().await?;
+            // For a namespaced view (`relay config list`), print just that table.
+            if prefix == "relay." {
+                print!("{}", toml::to_string_pretty(&cfg.relay)?);
+            } else {
+                print!("{}", toml::to_string_pretty(&cfg)?);
+            }
             Ok(())
         }
         ConfigCommand::Get { key } => {
-            let cfg = match &daemon {
-                Some(c) => c.get_config().await?,
-                None => Config::load(&path)?,
-            };
-            println!("{}", cfg.get_field(&key)?);
+            let cfg = load().await?;
+            println!("{}", cfg.get_field(&format!("{prefix}{key}"))?);
             Ok(())
         }
         ConfigCommand::Set { key, value } => {
+            let full = format!("{prefix}{key}");
             match &daemon {
                 Some(c) => {
-                    c.set_config(&key, &value).await?;
+                    c.set_config(&full, &value).await?;
                 }
                 None => {
                     let mut cfg = Config::load(&path)?;
-                    cfg.set_field(&key, &value)?;
+                    cfg.set_field(&full, &value)?;
                     cfg.save(&path)?;
                 }
             }
-            println!("{key} = {value}");
+            println!("{full} = {value}");
             Ok(())
         }
         ConfigCommand::Edit => {
@@ -317,6 +398,15 @@ async fn add_and_report(paths: &Paths, req: protocol::AddRequest) -> Result<()> 
     let resp = client.add(&req).await?;
     if resp.already_present {
         println!("already added (id {}): {}", resp.id, resp.info_hash);
+    } else if resp.id == 0 {
+        // Magnet/URL: resolving metadata in the background.
+        let hash = if resp.info_hash.is_empty() {
+            "(resolving)".to_string()
+        } else {
+            resp.info_hash
+        };
+        println!("added, fetching metadata: {hash}");
+        println!("run `seeder ls` to watch progress");
     } else {
         println!("added (id {}): {}", resp.id, resp.info_hash);
     }

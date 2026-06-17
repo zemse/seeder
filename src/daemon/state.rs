@@ -32,6 +32,8 @@ pub struct AppState {
     pub stats: Arc<StatsStore>,
     /// Latest NAT/reachability snapshot, refreshed by the NAT manager task.
     nat: RwLock<NatStatus>,
+    /// Set once the relay egress cap is reached and seeding is halted.
+    pub relay_egress_capped: std::sync::atomic::AtomicBool,
     /// Tripped to begin graceful shutdown (by a signal or `POST /shutdown`).
     pub shutdown: CancellationToken,
 }
@@ -49,6 +51,7 @@ impl AppState {
             engine,
             stats,
             nat: RwLock::new(NatStatus::default()),
+            relay_egress_capped: std::sync::atomic::AtomicBool::new(false),
             shutdown: CancellationToken::new(),
         }))
     }

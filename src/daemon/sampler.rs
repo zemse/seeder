@@ -97,6 +97,44 @@ pub async fn run(state: Arc<AppState>) {
             let stats = state.stats.clone();
             let _ = tokio::task::spawn_blocking(move || stats.prune_samples(cutoff)).await;
         }
+
+        // Apply global rate limits and the relay egress-cap cost guard.
+        enforce_limits(&state).await;
+    }
+}
+
+/// Apply the configured global bandwidth limits, and — when the relay role is
+/// on — halt seeding once the egress cap is reached (a hard cost guard).
+async fn enforce_limits(state: &Arc<AppState>) {
+    use std::num::NonZeroU32;
+    use std::sync::atomic::Ordering;
+
+    let cfg = state.config().await;
+
+    // Global up/down rate limits (bytes/s; "unlimited" → no limit).
+    let to_bps = |s: &str| crate::util::parse_size_bytes(s).and_then(|b| NonZeroU32::new(b as u32));
+    state.engine.set_upload_limit(to_bps(&cfg.limits.upload));
+    state
+        .engine
+        .set_download_limit(to_bps(&cfg.limits.download));
+
+    if !cfg.relay.enabled {
+        return;
+    }
+
+    // Egress cap: once all-time upload exceeds the cap, pause everything. The
+    // flag latches so we only pause once and `relay status` can report it.
+    if let Some(cap) = crate::util::parse_size_bytes(&cfg.relay.egress_cap) {
+        let used = state.stats.global_totals().map(|t| t.uploaded).unwrap_or(0);
+        if used >= cap && !state.relay_egress_capped.swap(true, Ordering::Relaxed) {
+            let n = state.engine.pause_all().await;
+            warn!(
+                used,
+                cap,
+                paused = n,
+                "relay egress cap reached; seeding halted"
+            );
+        }
     }
 }
 
