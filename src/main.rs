@@ -9,9 +9,11 @@ mod cli;
 mod client;
 mod config;
 mod daemon;
+mod engine;
 mod logging;
 mod paths;
 mod protocol;
+mod stats_store;
 
 use std::time::Duration;
 
@@ -68,18 +70,19 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Ls(_) => cmd_ls(&paths).await,
         Command::Status(args) => cmd_status(&paths, args.watch).await,
 
-        // --- engine commands: wired to the session in M2 ---
-        Command::Add(_)
-        | Command::Pause { .. }
-        | Command::Resume { .. }
-        | Command::Remove { .. }
-        | Command::Info { .. }
-        | Command::Stats(_)
-        | Command::Magnet { .. }
-        | Command::Recheck { .. }
-        | Command::Files(_)
-        | Command::Share(_)
-        | Command::Relay(_) => not_yet_implemented(),
+        Command::Add(args) => cmd_add(&paths, args).await,
+        Command::Share(args) => cmd_share(&paths, args).await,
+        Command::Info { id } => cmd_info(&paths, &id).await,
+        Command::Stats(args) => cmd_stats(&paths, args).await,
+        Command::Magnet { id } => cmd_magnet(&paths, &id).await,
+        Command::Files(args) => cmd_files(&paths, args).await,
+        Command::Pause { id } => cmd_pause(&paths, &id, true).await,
+        Command::Resume { id } => cmd_pause(&paths, &id, false).await,
+        Command::Remove { id, with_data } => cmd_remove(&paths, &id, with_data).await,
+
+        // recheck has no direct librqbit entrypoint yet; relay is M5.
+        Command::Recheck { .. } => not_yet_implemented(),
+        Command::Relay(_) => not_yet_implemented(),
     }
 }
 
@@ -262,12 +265,247 @@ async fn cmd_config(paths: &Paths, cmd: ConfigCommand) -> Result<()> {
     }
 }
 
-async fn cmd_add_shorthand(_paths: &Paths, _src: String) -> Result<()> {
-    not_yet_implemented()
+/// `seeder <magnet>` shorthand: add and start downloading.
+async fn cmd_add_shorthand(paths: &Paths, src: String) -> Result<()> {
+    add_and_report(
+        paths,
+        protocol::AddRequest {
+            source: src,
+            paused: false,
+            output_dir: None,
+            only_files_regex: None,
+            peers: Vec::new(),
+        },
+    )
+    .await
+}
+
+/// `seeder add <src> [--paused] [--dir] [--files]`.
+async fn cmd_add(paths: &Paths, args: cli::AddArgs) -> Result<()> {
+    add_and_report(
+        paths,
+        protocol::AddRequest {
+            source: args.src,
+            paused: args.paused,
+            output_dir: args.dir,
+            only_files_regex: args.files,
+            peers: args.peer,
+        },
+    )
+    .await
+}
+
+async fn add_and_report(paths: &Paths, req: protocol::AddRequest) -> Result<()> {
+    let client = DaemonClient::ensure_running(paths).await?;
+    let resp = client.add(&req).await?;
+    if resp.already_present {
+        println!("already added (id {}): {}", resp.id, resp.info_hash);
+    } else {
+        println!("added (id {}): {}", resp.id, resp.info_hash);
+    }
+    Ok(())
+}
+
+/// `seeder share <path> [--name] [--tracker] [--no-seed]`.
+async fn cmd_share(paths: &Paths, args: cli::ShareArgs) -> Result<()> {
+    let client = DaemonClient::ensure_running(paths).await?;
+    let resp = client
+        .share(&protocol::ShareRequest {
+            path: args.path,
+            name: args.name,
+            trackers: args.tracker,
+            seed: !args.no_seed,
+        })
+        .await?;
+    println!("{}", resp.magnet);
+    if !args.no_seed {
+        eprintln!("seeding (id {}) — share the magnet above", resp.id);
+    }
+    Ok(())
+}
+
+/// `seeder info <id>`.
+async fn cmd_info(paths: &Paths, id: &str) -> Result<()> {
+    let client = DaemonClient::ensure_running(paths).await?;
+    let info = client.info(id).await?;
+    let s = &info.summary;
+    println!("name:      {}", s.name);
+    println!("info-hash: {}", s.info_hash);
+    println!("state:     {:?}", s.state);
+    println!("size:      {}", human_bytes(s.size_bytes));
+    println!("progress:  {:.1}%", s.progress * 100.0);
+    println!(
+        "peers:     {} connected / {} seen",
+        s.peers.connected, s.peers.total
+    );
+    println!("magnet:    {}", info.magnet);
+    if !info.files.is_empty() {
+        println!("files:");
+        for f in &info.files {
+            let pct = if f.size_bytes > 0 {
+                f.downloaded_bytes as f64 / f.size_bytes as f64 * 100.0
+            } else {
+                0.0
+            };
+            println!(
+                "  [{:>3}] {:>5.0}%  {:<10}  {}",
+                f.index,
+                pct,
+                human_bytes(f.size_bytes),
+                f.path
+            );
+        }
+    }
+    Ok(())
+}
+
+/// `seeder magnet <id>`.
+async fn cmd_magnet(paths: &Paths, id: &str) -> Result<()> {
+    let client = DaemonClient::ensure_running(paths).await?;
+    println!("{}", client.magnet(id).await?);
+    Ok(())
+}
+
+/// `seeder files <id>` — list files (priority setting lands in M7).
+async fn cmd_files(paths: &Paths, args: cli::FilesArgs) -> Result<()> {
+    if !args.priority.is_empty() {
+        anyhow::bail!("setting per-file priority is not implemented yet (M7)");
+    }
+    let client = DaemonClient::ensure_running(paths).await?;
+    let info = client.info(&args.id).await?;
+    let filter = args.only.as_deref();
+    for f in &info.files {
+        if let Some(pat) = filter {
+            if !f.path.contains(pat) {
+                continue;
+            }
+        }
+        let pct = if f.size_bytes > 0 {
+            f.downloaded_bytes as f64 / f.size_bytes as f64 * 100.0
+        } else {
+            0.0
+        };
+        println!(
+            "[{:>3}] {:>5.0}%  {:<10}  {}",
+            f.index,
+            pct,
+            human_bytes(f.size_bytes),
+            f.path
+        );
+    }
+    Ok(())
+}
+
+/// `seeder pause|resume <id|all>`.
+async fn cmd_pause(paths: &Paths, id: &str, pause: bool) -> Result<()> {
+    let client = DaemonClient::ensure_running(paths).await?;
+    let ids: Vec<String> = if id == "all" {
+        client
+            .list_torrents()
+            .await?
+            .torrents
+            .iter()
+            .map(|t| t.id.to_string())
+            .collect()
+    } else {
+        vec![id.to_string()]
+    };
+    for one in &ids {
+        if pause {
+            client.pause(one).await?;
+        } else {
+            client.resume(one).await?;
+        }
+    }
+    println!(
+        "{} {} torrent(s)",
+        if pause { "paused" } else { "resumed" },
+        ids.len()
+    );
+    Ok(())
+}
+
+/// `seeder remove <id> [--with-data]`.
+async fn cmd_remove(paths: &Paths, id: &str, with_data: bool) -> Result<()> {
+    let client = DaemonClient::ensure_running(paths).await?;
+    client.remove(id, with_data).await?;
+    println!(
+        "removed {id}{}",
+        if with_data { " (with data)" } else { "" }
+    );
+    Ok(())
+}
+
+/// `seeder stats [<id>]` — durable all-time totals (+ per-torrent).
+async fn cmd_stats(paths: &Paths, args: cli::StatsArgs) -> Result<()> {
+    let Some(client) = DaemonClient::connect_existing(paths).await else {
+        println!("daemon: not running (no stats available)");
+        return Ok(());
+    };
+    // Per-torrent durable totals when an id is given.
+    if let Some(id) = &args.id {
+        let t = client.torrent_stats(id).await?;
+        if args.json {
+            println!("{}", serde_json::to_string_pretty(&t)?);
+        } else {
+            println!(
+                "{}: ↓ {}  ↑ {}  (ratio {})",
+                t.info_hash,
+                human_bytes(t.downloaded),
+                human_bytes(t.uploaded),
+                ratio(t.downloaded, t.uploaded),
+            );
+        }
+        return Ok(());
+    }
+
+    let s = client.stats().await?;
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&s)?);
+        return Ok(());
+    }
+    println!(
+        "all-time:  ↓ {}  ↑ {}  (ratio {})",
+        human_bytes(s.all_time_downloaded),
+        human_bytes(s.all_time_uploaded),
+        ratio(s.all_time_downloaded, s.all_time_uploaded),
+    );
+    println!(
+        "now:       ↓ {}/s  ↑ {}/s  across {} torrents",
+        human_bytes(s.down_bps),
+        human_bytes(s.up_bps),
+        s.num_torrents
+    );
+    Ok(())
 }
 
 async fn cmd_tui(_paths: &Paths) -> Result<()> {
     not_yet_implemented()
+}
+
+/// Format a byte count in binary units (KiB/MiB/…).
+fn human_bytes(n: u64) -> String {
+    const UNITS: [&str; 6] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
+    let mut v = n as f64;
+    let mut u = 0;
+    while v >= 1024.0 && u < UNITS.len() - 1 {
+        v /= 1024.0;
+        u += 1;
+    }
+    if u == 0 {
+        format!("{n} B")
+    } else {
+        format!("{v:.1} {}", UNITS[u])
+    }
+}
+
+/// Upload/download ratio as a short string (`∞` when nothing downloaded).
+fn ratio(down: u64, up: u64) -> String {
+    if down == 0 {
+        "∞".to_string()
+    } else {
+        format!("{:.2}", up as f64 / down as f64)
+    }
 }
 
 fn not_yet_implemented() -> Result<()> {

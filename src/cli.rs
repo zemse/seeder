@@ -124,6 +124,10 @@ pub struct AddArgs {
     /// Only download files matching this regex.
     #[arg(long, value_name = "REGEX")]
     pub files: Option<String>,
+    /// Direct peer address to connect to (repeatable), e.g. `192.168.1.5:4240`.
+    /// Useful on a LAN or between friends who exchange IPs out of band.
+    #[arg(long = "peer", value_name = "ADDR")]
+    pub peer: Vec<String>,
 }
 
 #[derive(Debug, Args)]

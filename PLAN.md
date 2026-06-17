@@ -404,14 +404,14 @@ replacing librqbit's bundled DHT. Don't pull speculatively.)
 - [ ] `seeder daemon start/stop/status/restart`
 - [ ] **Done:** `daemon start/status/stop` work; a second `seeder ls` reuses the running daemon
 
-### M2 — Engine wired through the daemon
-- [ ] Embed librqbit `Session` (DHT on, persistence → `data/session/`, `listen_port_range`)
-- [ ] `add` — magnet/url/file auto-download (`AddTorrent` + `opts=None`)
-- [ ] `share` — `create_torrent` → print magnet → seed (overwrite existing data)
-- [ ] `ls` / `status` from `stats()`; pause / resume / remove(+data)
-- [ ] Resume across daemon restarts (fastresume)
-- [ ] **Stats sampler** → `data/stats.db` (SQLite, reset-safe cumulative down/up, per-torrent + global)
-- [ ] `seeder stats` command (totals, ratio, throughput)
+### M2 — Engine wired through the daemon ✅
+- [x] Embed librqbit `Session` (DHT on, persistence → `data/session/`, `listen_port_range`)
+- [x] `add` — magnet/url/file auto-download (`AddTorrent` + `opts=None`)
+- [x] `share` — `create_torrent` → print magnet → seed (overwrite existing data)
+- [x] `ls` / `status` from `stats()`; pause / resume / remove(+data)
+- [x] Resume across daemon restarts (fastresume)
+- [x] **Stats sampler** → `data/stats.db` (SQLite, reset-safe cumulative down/up, per-torrent + global)
+- [x] `seeder stats` command (totals, ratio, throughput)
 - [ ] **Done:** `seeder <magnet>` downloads & `seeder share <dir>` seeds between two LAN machines;
       all-time down/up totals survive a daemon restart
 

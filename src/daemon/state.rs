@@ -1,8 +1,7 @@
 //! Shared daemon state, handed to every axum handler as `State<Arc<AppState>>`.
 //!
-//! In M1 this holds lifecycle + config. M2 adds the librqbit `Session` and the
-//! stats store; those fields slot in here without changing the handler
-//! signatures.
+//! Holds lifecycle, config, the librqbit-backed [`Engine`], and the durable
+//! [`StatsStore`].
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -12,7 +11,9 @@ use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::Config;
+use crate::engine::Engine;
 use crate::paths::Paths;
+use crate::stats_store::StatsStore;
 
 /// Process-wide daemon state.
 pub struct AppState {
@@ -24,18 +25,26 @@ pub struct AppState {
     /// through [`AppState::update_config`] so the in-memory copy and the file
     /// stay in lockstep.
     config: RwLock<Config>,
+    /// The torrent engine.
+    pub engine: Engine,
+    /// Durable down/up accounting.
+    pub stats: Arc<StatsStore>,
     /// Tripped to begin graceful shutdown (by a signal or `POST /shutdown`).
     pub shutdown: CancellationToken,
 }
 
 impl AppState {
-    /// Build state from resolved paths, loading config from disk.
-    pub fn load(paths: Paths) -> Result<Arc<Self>> {
+    /// Boot the engine + stats store from resolved paths and config.
+    pub async fn start(paths: Paths) -> Result<Arc<Self>> {
         let config = Config::load(&paths.config_file())?;
+        let engine = Engine::start(&paths, &config).await?;
+        let stats = Arc::new(StatsStore::open(&paths.stats_db())?);
         Ok(Arc::new(Self {
             started: Instant::now(),
             paths,
             config: RwLock::new(config),
+            engine,
+            stats,
             shutdown: CancellationToken::new(),
         }))
     }

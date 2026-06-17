@@ -1,24 +1,22 @@
 //! HTTP routes the daemon serves over the Unix socket.
-//!
-//! In M1 the engine does not exist yet, so torrent-mutating routes return
-//! `501 Not Implemented` with a structured body, while health, shutdown,
-//! config, the (empty) torrent list, stats, and the SSE event stream are fully
-//! functional. M2 fills in the torrent routes against the librqbit session
-//! without changing this surface.
 
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::State;
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::stream::Stream;
+use serde::Deserialize;
 
-use crate::protocol::{routes, ApiError, ConfigSetRequest, GlobalStats, Health, TorrentList};
+use crate::protocol::{
+    routes, AddRequest, AddResponse, ApiError, ConfigSetRequest, GlobalStats, Health, ShareRequest,
+    TorrentInfo, TorrentList,
+};
 
 use super::state::AppState;
 
@@ -29,9 +27,14 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route(routes::SHUTDOWN, post(shutdown))
         .route(routes::CONFIG, get(get_config).patch(set_config))
         .route(routes::TORRENTS, get(list_torrents).post(add_torrent))
+        .route("/torrents/{id}", get(info).delete(remove))
+        .route("/torrents/{id}/pause", post(pause))
+        .route("/torrents/{id}/resume", post(resume))
+        .route("/torrents/{id}/magnet", get(magnet))
+        .route("/torrents/{id}/stats", get(torrent_stats))
+        .route("/share", post(share))
         .route(routes::STATS, get(stats))
         .route(routes::EVENTS, get(events))
-        .route("/share", post(share))
         .with_state(state)
 }
 
@@ -41,19 +44,10 @@ struct AppError {
     message: String,
 }
 
-impl AppError {
-    fn unimplemented(what: &str) -> Self {
-        Self {
-            status: StatusCode::NOT_IMPLEMENTED,
-            message: format!("{what} is not implemented yet (lands in a later milestone)"),
-        }
-    }
-}
-
 impl From<anyhow::Error> for AppError {
     fn from(e: anyhow::Error) -> Self {
         Self {
-            status: StatusCode::INTERNAL_SERVER_ERROR,
+            status: StatusCode::BAD_REQUEST,
             message: format!("{e:#}"),
         }
     }
@@ -67,15 +61,15 @@ impl IntoResponse for AppError {
 
 type ApiResult<T> = Result<T, AppError>;
 
-async fn health(State(s): State<Arc<AppState>>) -> ApiResult<Json<Health>> {
+async fn health(State(s): State<Arc<AppState>>) -> Json<Health> {
     let cfg = s.config().await;
-    Ok(Json(Health {
+    Json(Health {
         version: env!("CARGO_PKG_VERSION").to_string(),
         pid: std::process::id(),
         uptime_secs: s.uptime_secs(),
         relay_enabled: cfg.relay.enabled,
-        num_torrents: 0, // M2: real count from the session
-    }))
+        num_torrents: s.engine.list().len(),
+    })
 }
 
 async fn shutdown(State(s): State<Arc<AppState>>) -> Json<serde_json::Value> {
@@ -98,21 +92,92 @@ async fn set_config(
     Ok(Json(cfg))
 }
 
-async fn list_torrents(State(_s): State<Arc<AppState>>) -> Json<TorrentList> {
-    // M2: enumerate the session. For now the daemon manages no torrents.
-    Json(TorrentList::default())
+async fn list_torrents(State(s): State<Arc<AppState>>) -> Json<TorrentList> {
+    Json(TorrentList {
+        torrents: s.engine.list(),
+    })
 }
 
-async fn add_torrent() -> ApiResult<Response> {
-    Err(AppError::unimplemented("add"))
+async fn add_torrent(
+    State(s): State<Arc<AppState>>,
+    Json(req): Json<AddRequest>,
+) -> ApiResult<Json<AddResponse>> {
+    Ok(Json(s.engine.add(req).await?))
 }
 
-async fn share() -> ApiResult<Response> {
-    Err(AppError::unimplemented("share"))
+async fn share(
+    State(s): State<Arc<AppState>>,
+    Json(req): Json<ShareRequest>,
+) -> ApiResult<Json<AddResponse>> {
+    Ok(Json(s.engine.share(req).await?))
+}
+
+async fn info(
+    State(s): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<TorrentInfo>> {
+    Ok(Json(s.engine.info(&id)?))
+}
+
+#[derive(Debug, Deserialize)]
+struct RemoveQuery {
+    #[serde(default)]
+    with_data: bool,
+}
+
+async fn remove(
+    State(s): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Query(q): Query<RemoveQuery>,
+) -> ApiResult<Json<serde_json::Value>> {
+    s.engine.remove(&id, q.with_data).await?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+async fn pause(
+    State(s): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    s.engine.pause(&id).await?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+async fn resume(
+    State(s): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    s.engine.resume(&id).await?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+async fn magnet(
+    State(s): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let magnet = s.engine.magnet(&id)?;
+    Ok(Json(serde_json::json!({ "magnet": magnet })))
 }
 
 async fn stats(State(s): State<Arc<AppState>>) -> Json<GlobalStats> {
     Json(global_stats(&s).await)
+}
+
+async fn torrent_stats(
+    State(s): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<crate::protocol::TorrentTotals>> {
+    // Resolve the id to a durable info-hash, then read lifetime totals.
+    let info_hash = s.engine.info(&id)?.summary.info_hash;
+    let totals = s
+        .stats
+        .torrent_totals(&info_hash)
+        .map_err(AppError::from)?
+        .unwrap_or_default();
+    Ok(Json(crate::protocol::TorrentTotals {
+        info_hash,
+        downloaded: totals.downloaded,
+        uploaded: totals.uploaded,
+    }))
 }
 
 /// SSE stream pushing a [`GlobalStats`] snapshot every `stats.sample_interval`,
@@ -141,10 +206,14 @@ async fn events(
     Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
 }
 
-/// Compute the global stats snapshot. M1 returns zeros (no engine); M2 reads
-/// the session + the durable stats store.
-async fn global_stats(_s: &Arc<AppState>) -> GlobalStats {
-    GlobalStats::default()
+/// Engine snapshot overlaid with all-time durable totals from the stats store.
+async fn global_stats(s: &Arc<AppState>) -> GlobalStats {
+    let mut snap = s.engine.global_stats();
+    if let Ok(totals) = s.stats.global_totals() {
+        snap.all_time_downloaded = totals.downloaded;
+        snap.all_time_uploaded = totals.uploaded;
+    }
+    snap
 }
 
 /// Resolve the configured sample interval, falling back to 10s on a bad value.

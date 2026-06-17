@@ -118,8 +118,65 @@ impl DaemonClient {
             .await
     }
 
+    pub async fn add(
+        &self,
+        req: &crate::protocol::AddRequest,
+    ) -> Result<crate::protocol::AddResponse> {
+        self.request_json(Method::POST, routes::TORRENTS, Some(req))
+            .await
+    }
+
+    pub async fn share(
+        &self,
+        req: &crate::protocol::ShareRequest,
+    ) -> Result<crate::protocol::AddResponse> {
+        self.request_json(Method::POST, "/share", Some(req)).await
+    }
+
+    pub async fn info(&self, id: &str) -> Result<crate::protocol::TorrentInfo> {
+        self.request_json(Method::GET, &format!("/torrents/{id}"), None::<&()>)
+            .await
+    }
+
+    pub async fn pause(&self, id: &str) -> Result<()> {
+        let _: serde_json::Value = self
+            .request_json(Method::POST, &format!("/torrents/{id}/pause"), None::<&()>)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn resume(&self, id: &str) -> Result<()> {
+        let _: serde_json::Value = self
+            .request_json(Method::POST, &format!("/torrents/{id}/resume"), None::<&()>)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn remove(&self, id: &str, with_data: bool) -> Result<()> {
+        let path = format!("/torrents/{id}?with_data={with_data}");
+        let _: serde_json::Value = self
+            .request_json(Method::DELETE, &path, None::<&()>)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn magnet(&self, id: &str) -> Result<String> {
+        let v: serde_json::Value = self
+            .request_json(Method::GET, &format!("/torrents/{id}/magnet"), None::<&()>)
+            .await?;
+        v.get("magnet")
+            .and_then(|m| m.as_str())
+            .map(|s| s.to_string())
+            .ok_or_else(|| anyhow!("daemon did not return a magnet"))
+    }
+
     pub async fn stats(&self) -> Result<GlobalStats> {
         self.request_json(Method::GET, routes::STATS, None::<&()>)
+            .await
+    }
+
+    pub async fn torrent_stats(&self, id: &str) -> Result<crate::protocol::TorrentTotals> {
+        self.request_json(Method::GET, &format!("/torrents/{id}/stats"), None::<&()>)
             .await
     }
 

@@ -20,12 +20,12 @@ is verifiably done (built/tested/observed). See PLAN.md for full detail.
 - [x] Graceful shutdown (`tokio::signal` → `CancellationToken` → unlink socket/PID)
 - [x] `seeder daemon start/stop/status/restart`
 
-## M2 — Engine wired through the daemon
-- [ ] Embed librqbit `Session` (DHT, persistence, `listen_port_range`)
-- [ ] `add` / `share` / `ls` / `status` / pause / resume / remove(+data)
-- [ ] Resume across daemon restarts (fastresume)
-- [ ] Stats sampler → `data/stats.db` (SQLite, reset-safe cumulative down/up)
-- [ ] `seeder stats` command
+## M2 — Engine wired through the daemon ✅
+- [x] Embed librqbit `Session` (DHT, persistence, `listen_port_range`)
+- [x] `add` / `share` / `ls` / `status` / pause / resume / remove(+data)
+- [x] Resume across daemon restarts (fastresume)
+- [x] Stats sampler → `data/stats.db` (SQLite, reset-safe cumulative down/up)
+- [x] `seeder stats` command
 
 ## M3 — TUI
 - [ ] Home: tabs + sidebar + sortable table + inline progress bars

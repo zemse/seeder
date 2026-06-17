@@ -7,6 +7,7 @@
 
 mod lifecycle;
 mod routes;
+mod sampler;
 mod state;
 
 use std::os::unix::fs::PermissionsExt;
@@ -54,7 +55,7 @@ pub async fn run_foreground(paths: Paths) -> Result<()> {
         "seederd starting"
     );
 
-    let state = AppState::load(paths.clone())?;
+    let state = AppState::start(paths.clone()).await?;
 
     // Bind the socket. We hold the instance lock, so any existing socket file
     // is stale (a previous crash) and safe to remove.
@@ -71,6 +72,9 @@ pub async fn run_foreground(paths: Paths) -> Result<()> {
 
     // Trip the shutdown token on SIGINT/SIGTERM.
     spawn_signal_handler(state.shutdown.clone());
+
+    // Start the durable stats sampler.
+    tokio::spawn(sampler::run(state.clone()));
 
     let app = routes::router(state.clone());
     let shutdown_state = state.clone();

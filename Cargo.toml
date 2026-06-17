@@ -48,5 +48,16 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tracing-appender = "0.2"
 
+# engine: librqbit embedded as a library. We bring our own axum HTTP API and
+# TUI, so we disable its http-api/webui and pick the rustls + sha1-ring backend
+# to avoid a system OpenSSL dependency.
+librqbit = { version = "8.1", default-features = false, features = ["rust-tls"] }
+# We reference Id20 directly, so declare it explicitly rather than rely on it
+# being present transitively via librqbit (pinned to librqbit 8.1's resolution).
+librqbit-core = { version = "5", default-features = false, features = ["sha1-ring"] }
+
+# durable stats store
+rusqlite = { version = "0.37", features = ["bundled"] }
+
 [dev-dependencies]
 tempfile = "3"
