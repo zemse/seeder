@@ -442,12 +442,12 @@ replacing librqbit's bundled DHT. Don't pull speculatively.)
 - [ ] **Done:** a `seeder` on EC2 (Elastic IP, ports open) seeds a magnet two NAT'd friends both
       download from, with the egress cap enforced
 
-### M6 — Hard-NAT (stretch / later)
-- [ ] Spike: scope BEP 55 holepunch surgery on librqbit / `librqbit-utp`
-- [ ] BEP 55 holepunch over µTP for the both-NATed case
-- [ ] TURN-style **live** byte relay for double-CGNAT
-- [ ] Web-seed (BEP 19) fallback
-- [ ] **Done:** transfer completes between two CGNAT'd peers via fallback
+### M6 — Hard-NAT (stretch / later) — spike done, impl deferred
+- [x] Spike: scope BEP 55 holepunch surgery (see docs/hard-nat-spike.md)
+- [~] BEP 55 holepunch over µTP — BLOCKED: librqbit 8.1 is TCP-only (no µTP); needs librqbit 9.x + upstream hooks. See spike.
+- [~] TURN-style live byte relay — deferred (separate infra; M5 store-and-forward relay covers the practical case)
+- [~] Web-seed (BEP 19) — BLOCKED: librqbit 8.1 has no url-list support. See spike.
+- [~] **Done (practical):** double-NAT covered by the M5 relay; live holepunch/TURN deferred (see spike)
 
 ### M7 — Polish
 - [ ] QR code for magnets + clipboard copy

@@ -47,11 +47,11 @@ is verifiably done (built/tested/observed). See PLAN.md for full detail.
 - [x] On enable: bind public + advertise announce_ip, disable UPnP + idle-shutdown
 - [ ] Apply retention + egress_cap + allow list
 
-## M6 — Hard-NAT (stretch)
+## M6 — Hard-NAT (stretch) — spike done, impl deferred
 - [ ] Spike BEP 55 holepunch on librqbit-utp
-- [ ] BEP 55 holepunch over µTP
-- [ ] TURN-style live byte relay for double-CGNAT
-- [ ] Web-seed (BEP 19) fallback
+- [~] BEP 55 holepunch over µTP — BLOCKED on engine (no µTP in 8.1). See docs/hard-nat-spike.md
+- [~] TURN-style live byte relay — deferred (separate infra; M5 relay covers the practical case)
+- [~] Web-seed (BEP 19) — BLOCKED: librqbit 8.1 has no url-list support. See spike.
 
 ## M7 — Polish
 - [ ] QR code for magnets + clipboard copy
