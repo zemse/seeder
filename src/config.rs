@@ -166,6 +166,70 @@ impl Config {
     }
 }
 
+impl Config {
+    /// Read a single dotted config key as a string. Kept as an explicit match
+    /// (rather than a reflective walk) so the supported keys are obvious and
+    /// typo-proof, and shared by the CLI and the daemon.
+    pub fn get_field(&self, key: &str) -> Result<String> {
+        let v = match key {
+            "download_dir" => self.download_dir.clone(),
+            "listen_ports" => self.listen_ports.clone(),
+            "idle_shutdown" => self.idle_shutdown.clone(),
+            "limits.download" => self.limits.download.clone(),
+            "limits.upload" => self.limits.upload.clone(),
+            "stats.sample_interval" => self.stats.sample_interval.clone(),
+            "stats.retention" => self.stats.retention.clone(),
+            "nat.upnp" => self.nat.upnp.to_string(),
+            "relay.enabled" => self.relay.enabled.to_string(),
+            "relay.announce_ip" => self.relay.announce_ip.clone(),
+            "relay.bind" => self.relay.bind.clone(),
+            "relay.retention" => self.relay.retention.clone(),
+            "relay.egress_cap" => self.relay.egress_cap.clone(),
+            "relay.allow" => self.relay.allow.join(","),
+            other => anyhow::bail!("unknown config key: {other}"),
+        };
+        Ok(v)
+    }
+
+    /// Set a single dotted config key from its string representation.
+    pub fn set_field(&mut self, key: &str, value: &str) -> Result<()> {
+        match key {
+            "download_dir" => self.download_dir = value.to_string(),
+            "listen_ports" => self.listen_ports = value.to_string(),
+            "idle_shutdown" => self.idle_shutdown = value.to_string(),
+            "limits.download" => self.limits.download = value.to_string(),
+            "limits.upload" => self.limits.upload = value.to_string(),
+            "stats.sample_interval" => self.stats.sample_interval = value.to_string(),
+            "stats.retention" => self.stats.retention = value.to_string(),
+            "nat.upnp" => self.nat.upnp = parse_bool(value)?,
+            "relay.enabled" => self.relay.enabled = parse_bool(value)?,
+            "relay.announce_ip" => self.relay.announce_ip = value.to_string(),
+            "relay.bind" => self.relay.bind = value.to_string(),
+            "relay.retention" => self.relay.retention = value.to_string(),
+            "relay.egress_cap" => self.relay.egress_cap = value.to_string(),
+            "relay.allow" => {
+                self.relay.allow = value
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect();
+            }
+            other => anyhow::bail!("unknown config key: {other}"),
+        }
+        Ok(())
+    }
+}
+
+/// Parse a permissive boolean (`true/yes/on/1` vs `false/no/off/0`).
+fn parse_bool(s: &str) -> Result<bool> {
+    match s.to_ascii_lowercase().as_str() {
+        "true" | "yes" | "on" | "1" => Ok(true),
+        "false" | "no" | "off" | "0" => Ok(false),
+        other => anyhow::bail!("expected a boolean, got {other:?}"),
+    }
+}
+
 /// A temp path next to `path`, e.g. `config.toml` -> `config.toml.tmp`.
 fn tmp_sibling(path: &Path) -> PathBuf {
     let mut s = path.as_os_str().to_owned();
@@ -220,5 +284,26 @@ mod tests {
         // deny_unknown_fields guards against typos in hand-edited configs.
         let toml = r#"downlod_dir = "/x""#;
         assert!(toml::from_str::<Config>(toml).is_err());
+    }
+
+    #[test]
+    fn get_set_field_round_trip() {
+        let mut cfg = Config::default();
+        cfg.set_field("limits.upload", "2M").unwrap();
+        assert_eq!(cfg.get_field("limits.upload").unwrap(), "2M");
+
+        cfg.set_field("nat.upnp", "off").unwrap();
+        assert_eq!(cfg.get_field("nat.upnp").unwrap(), "false");
+
+        cfg.set_field("relay.allow", "aaa, bbb ,ccc").unwrap();
+        assert_eq!(cfg.relay.allow, vec!["aaa", "bbb", "ccc"]);
+        assert_eq!(cfg.get_field("relay.allow").unwrap(), "aaa,bbb,ccc");
+    }
+
+    #[test]
+    fn unknown_key_errors() {
+        let mut cfg = Config::default();
+        assert!(cfg.get_field("nope").is_err());
+        assert!(cfg.set_field("nope", "x").is_err());
     }
 }

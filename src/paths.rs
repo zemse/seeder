@@ -90,6 +90,7 @@ impl Paths {
     }
 
     /// `~/.seeder/`
+    #[allow(dead_code)] // used by the engine/relay layers in M2+
     pub fn home(&self) -> &Path {
         &self.home
     }
@@ -105,6 +106,7 @@ impl Paths {
     }
 
     /// `~/.seeder/data/stats.db`
+    #[allow(dead_code)] // first read by the stats sampler in M2
     pub fn stats_db(&self) -> PathBuf {
         self.data().join("stats.db")
     }
@@ -125,6 +127,7 @@ impl Paths {
     }
 
     /// Runtime dir holding the socket + pidfile.
+    #[allow(dead_code)] // accessor for symmetry; socket()/pid_file() are used directly
     pub fn run(&self) -> &Path {
         &self.run
     }
