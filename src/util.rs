@@ -58,9 +58,46 @@ pub fn human_eta(secs: Option<u64>) -> String {
     }
 }
 
+/// Parse a human size like `"500G"`, `"200GiB"`, `"1.5T"`, `"unlimited"` into
+/// bytes. `"unlimited"`/empty → `None` (no limit). Suffixes are binary
+/// (K=KiB…); a bare number is bytes.
+pub fn parse_size_bytes(s: &str) -> Option<u64> {
+    let s = s.trim();
+    if s.is_empty() || s.eq_ignore_ascii_case("unlimited") || s.eq_ignore_ascii_case("none") {
+        return None;
+    }
+    let lower = s.to_ascii_lowercase();
+    let digits_end = lower
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(lower.len());
+    let (num, unit) = lower.split_at(digits_end);
+    let value: f64 = num.parse().ok()?;
+    let mult: f64 = match unit.trim() {
+        "" | "b" => 1.0,
+        "k" | "kb" | "kib" => 1024.0,
+        "m" | "mb" | "mib" => 1024f64.powi(2),
+        "g" | "gb" | "gib" => 1024f64.powi(3),
+        "t" | "tb" | "tib" => 1024f64.powi(4),
+        "p" | "pb" | "pib" => 1024f64.powi(5),
+        _ => return None,
+    };
+    Some((value * mult) as u64)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_size_units() {
+        assert_eq!(parse_size_bytes("unlimited"), None);
+        assert_eq!(parse_size_bytes(""), None);
+        assert_eq!(parse_size_bytes("512"), Some(512));
+        assert_eq!(parse_size_bytes("1K"), Some(1024));
+        assert_eq!(parse_size_bytes("500G"), Some(500 * 1024 * 1024 * 1024));
+        assert_eq!(parse_size_bytes("1.5M"), Some((1.5 * 1048576.0) as u64));
+        assert_eq!(parse_size_bytes("bogus"), None);
+    }
 
     #[test]
     fn human_bytes_scales() {

@@ -155,6 +155,22 @@ pub struct GlobalStats {
     pub dht_nodes: Option<u32>,
 }
 
+/// Relay-role status (`GET /relay/status`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RelayStatus {
+    pub enabled: bool,
+    pub announce_ip: String,
+    pub bind: String,
+    /// All-time uploaded bytes (egress) and the configured cap, if any.
+    pub egress_used: u64,
+    pub egress_cap: Option<u64>,
+    /// True once egress reached the cap and seeding was halted.
+    pub egress_capped: bool,
+    pub num_torrents: usize,
+    /// Permitted info-hashes (empty = open to anyone with the magnet).
+    pub allow: Vec<String>,
+}
+
 /// Durable per-torrent all-time totals (`GET /torrents/:id/stats`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TorrentTotals {

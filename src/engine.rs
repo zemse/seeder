@@ -62,15 +62,27 @@ impl Engine {
         Ok(Self { session })
     }
 
-    /// Add a torrent from a magnet / URL / local `.torrent` path.
-    pub async fn add(&self, req: AddRequest) -> Result<AddResponse> {
-        let add = if looks_like_path(&req.source) {
-            AddTorrent::from_local_filename(&req.source)
-                .with_context(|| format!("reading torrent file {}", req.source))?
+    /// The info-hash a source resolves to *without* contacting the network —
+    /// i.e. parsed from a magnet link. `None` for URLs/files (whose hash is only
+    /// known after fetching). Used for relay allow-list pre-checks.
+    pub fn source_infohash(src: &str) -> Option<String> {
+        if src.starts_with("magnet:") {
+            let magnet = librqbit::Magnet::parse(src).ok()?;
+            Some(magnet.as_id20()?.as_string())
         } else {
-            AddTorrent::from_url(req.source.clone())
-        };
+            None
+        }
+    }
 
+    /// Add a torrent from a magnet / URL / local `.torrent` path.
+    ///
+    /// Local `.torrent` files carry their metadata, so they're added
+    /// synchronously and we return the real session id. Magnets/URLs require
+    /// fetching metadata from peers (which librqbit does *blockingly*), so we
+    /// add them on a background task and return immediately — the torrent
+    /// appears in `ls` once its metadata resolves. This keeps `seeder add
+    /// <magnet>` snappy and prevents a peerless magnet from hanging the caller.
+    pub async fn add(&self, req: AddRequest) -> Result<AddResponse> {
         let initial_peers = parse_peers(&req.peers)?;
         let opts = AddTorrentOptions {
             paused: req.paused,
@@ -81,12 +93,39 @@ impl Engine {
             ..Default::default()
         };
 
-        let resp = self
-            .session
-            .add_torrent(add, Some(opts))
-            .await
-            .context("adding torrent")?;
-        self.add_response(resp)
+        if looks_like_path(&req.source) {
+            let add = AddTorrent::from_local_filename(&req.source)
+                .with_context(|| format!("reading torrent file {}", req.source))?;
+            let resp = self
+                .session
+                .add_torrent(add, Some(opts))
+                .await
+                .context("adding torrent")?;
+            return self.add_response(resp);
+        }
+
+        // Magnet / URL: resolve in the background.
+        let info_hash = Self::source_infohash(&req.source).unwrap_or_default();
+        let session = self.session.clone();
+        let source = req.source.clone();
+        tokio::spawn(async move {
+            let add = AddTorrent::from_url(source);
+            if let Err(e) = session.add_torrent(add, Some(opts)).await {
+                tracing::warn!(error = %e, "background add failed");
+            }
+        });
+
+        let magnet = if info_hash.is_empty() {
+            req.source.clone()
+        } else {
+            build_magnet(&info_hash, None, &[])
+        };
+        Ok(AddResponse {
+            id: 0,
+            info_hash,
+            magnet,
+            already_present: false,
+        })
     }
 
     /// Create a torrent from a path, add it to the session as a seed, and return
@@ -198,6 +237,30 @@ impl Engine {
     /// The NAT layer maps this port on the gateway.
     pub fn listen_port(&self) -> Option<u16> {
         self.session.tcp_listen_port()
+    }
+
+    /// Pause every torrent (used by the relay egress-cap cost guard).
+    pub async fn pause_all(&self) -> usize {
+        let handles: Vec<_> = self
+            .session
+            .with_torrents(|it| it.map(|(_, h)| h.clone()).collect());
+        let mut n = 0;
+        for h in handles {
+            if self.session.pause(&h).await.is_ok() {
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// Set the global upload rate limit at runtime (`None` = unlimited).
+    pub fn set_upload_limit(&self, bps: Option<std::num::NonZeroU32>) {
+        self.session.ratelimits.set_upload_bps(bps);
+    }
+
+    /// Set the global download rate limit at runtime (`None` = unlimited).
+    pub fn set_download_limit(&self, bps: Option<std::num::NonZeroU32>) {
+        self.session.ratelimits.set_download_bps(bps);
     }
 
     /// Global throughput + swarm snapshot, summed across torrents.

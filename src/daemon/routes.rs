@@ -14,8 +14,8 @@ use futures_util::stream::Stream;
 use serde::Deserialize;
 
 use crate::protocol::{
-    routes, AddRequest, AddResponse, ApiError, ConfigSetRequest, GlobalStats, Health, ShareRequest,
-    TorrentInfo, TorrentList,
+    routes, AddRequest, AddResponse, ApiError, ConfigSetRequest, GlobalStats, Health, RelayStatus,
+    ShareRequest, TorrentInfo, TorrentList,
 };
 
 use super::state::AppState;
@@ -33,6 +33,9 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/torrents/{id}/magnet", get(magnet))
         .route("/torrents/{id}/stats", get(torrent_stats))
         .route("/share", post(share))
+        .route("/relay/start", post(relay_start))
+        .route("/relay/stop", post(relay_stop))
+        .route("/relay/status", get(relay_status_route))
         .route(routes::STATS, get(stats))
         .route(routes::EVENTS, get(events))
         .with_state(state)
@@ -103,7 +106,86 @@ async fn add_torrent(
     State(s): State<Arc<AppState>>,
     Json(req): Json<AddRequest>,
 ) -> ApiResult<Json<AddResponse>> {
-    Ok(Json(s.engine.add(req).await?))
+    let cfg = s.config().await;
+    let allow_active = cfg.relay.enabled && !cfg.relay.allow.is_empty();
+    let permitted = |hash: &str| cfg.relay.allow.iter().any(|a| a.eq_ignore_ascii_case(hash));
+
+    // Relay allow-list: reject a disallowed magnet *before* adding it, using the
+    // info-hash parsed from the magnet (no network needed).
+    if allow_active {
+        if let Some(hash) = crate::engine::Engine::source_infohash(&req.source) {
+            if !permitted(&hash) {
+                return Err(AppError {
+                    status: StatusCode::FORBIDDEN,
+                    message: format!("info-hash {hash} is not in the relay allow list"),
+                });
+            }
+        }
+    }
+
+    let resp = s.engine.add(req).await?;
+
+    // Fallback for sources whose hash wasn't known up front (URL/.torrent):
+    // check after adding and forget if not permitted.
+    if allow_active && !resp.info_hash.is_empty() && !permitted(&resp.info_hash) {
+        let _ = s.engine.remove(&resp.id.to_string(), false).await;
+        return Err(AppError {
+            status: StatusCode::FORBIDDEN,
+            message: format!(
+                "info-hash {} is not in the relay allow list",
+                resp.info_hash
+            ),
+        });
+    }
+    Ok(Json(resp))
+}
+
+async fn relay_start(State(s): State<Arc<AppState>>) -> ApiResult<Json<RelayStatus>> {
+    // Enabling the relay role: advertise on the public host, drop UPnP (the
+    // cloud firewall is the gate), and keep the daemon up (no idle shutdown).
+    s.update_config(|c| {
+        c.relay.enabled = true;
+        c.nat.upnp = false;
+        c.idle_shutdown = "off".into();
+        Ok(())
+    })
+    .await?;
+    Ok(Json(relay_status(&s).await))
+}
+
+async fn relay_stop(State(s): State<Arc<AppState>>) -> ApiResult<Json<RelayStatus>> {
+    s.update_config(|c| {
+        c.relay.enabled = false;
+        c.nat.upnp = true;
+        Ok(())
+    })
+    .await?;
+    // Clear any egress-cap halt and restore uploads.
+    s.relay_egress_capped
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    s.engine.set_upload_limit(None);
+    Ok(Json(relay_status(&s).await))
+}
+
+async fn relay_status_route(State(s): State<Arc<AppState>>) -> Json<RelayStatus> {
+    Json(relay_status(&s).await)
+}
+
+async fn relay_status(s: &Arc<AppState>) -> RelayStatus {
+    let cfg = s.config().await;
+    let egress_used = s.stats.global_totals().map(|t| t.uploaded).unwrap_or(0);
+    RelayStatus {
+        enabled: cfg.relay.enabled,
+        announce_ip: cfg.relay.announce_ip.clone(),
+        bind: cfg.relay.bind.clone(),
+        egress_used,
+        egress_cap: crate::util::parse_size_bytes(&cfg.relay.egress_cap),
+        egress_capped: s
+            .relay_egress_capped
+            .load(std::sync::atomic::Ordering::Relaxed),
+        num_torrents: s.engine.list().len(),
+        allow: cfg.relay.allow.clone(),
+    }
 }
 
 async fn share(

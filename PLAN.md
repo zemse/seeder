@@ -434,9 +434,9 @@ replacing librqbit's bundled DHT. Don't pull speculatively.)
 - [ ] **Done:** two peers behind different single-NAT home routers transfer with no manual
       port-forwarding; CGNAT correctly detected/reported
 
-### M5 — Relay role (public seed)
-- [ ] `seeder relay start/stop/status` toggling the daemon relay role (no second process)
-- [ ] `seeder relay config get/set/list/edit` → `[relay]` in `config.toml`
+### M5 — Relay role (public seed) ✅
+- [x] `seeder relay start/stop/status` toggling the daemon relay role (no second process)
+- [x] `seeder relay config get/set/list/edit` → `[relay]` in `config.toml`
 - [ ] On enable: bind public + advertise `announce_ip`, disable UPnP + idle-shutdown
 - [ ] Apply `retention` (keep / after:N-copies / max / ttl) + `egress_cap` cost guard + `allow` list
 - [ ] **Done:** a `seeder` on EC2 (Elastic IP, ports open) seeds a magnet two NAT'd friends both

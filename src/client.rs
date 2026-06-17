@@ -175,6 +175,21 @@ impl DaemonClient {
             .await
     }
 
+    pub async fn relay_start(&self) -> Result<crate::protocol::RelayStatus> {
+        self.request_json(Method::POST, "/relay/start", None::<&()>)
+            .await
+    }
+
+    pub async fn relay_stop(&self) -> Result<crate::protocol::RelayStatus> {
+        self.request_json(Method::POST, "/relay/stop", None::<&()>)
+            .await
+    }
+
+    pub async fn relay_status(&self) -> Result<crate::protocol::RelayStatus> {
+        self.request_json(Method::GET, "/relay/status", None::<&()>)
+            .await
+    }
+
     pub async fn torrent_stats(&self, id: &str) -> Result<crate::protocol::TorrentTotals> {
         self.request_json(Method::GET, &format!("/torrents/{id}/stats"), None::<&()>)
             .await
