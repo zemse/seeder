@@ -1,0 +1,154 @@
+//! The stats sampler: periodically reads the engine's per-torrent counters,
+//! computes **reset-safe** deltas, and feeds them to the durable [`StatsStore`].
+//!
+//! We account using librqbit's **session** counters — `fetched_bytes` (bytes
+//! actually pulled from peers) for downloads and `uploaded_bytes` for uploads.
+//! Both start at 0 when the session starts and only count real network traffic,
+//! so a pure seed contributes 0 downloaded and resumed data is never miscounted
+//! as "downloaded".
+//!
+//! Reset-safety: these counters reset to 0 on daemon restart / re-add. We keep
+//! the last observed value per torrent **in memory**; an unseen torrent
+//! baselines at 0 (so its current value is counted), and a counter that goes
+//! *backwards* (a reset) is treated as the new delta. The durable cumulative
+//! total in the DB carries across restarts, so summing per-session deltas yields
+//! the lifetime total without double counting.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use tracing::{debug, warn};
+
+use super::state::AppState;
+
+/// Run the sampling loop until shutdown is requested.
+pub async fn run(state: Arc<AppState>) {
+    // Per-info-hash last-observed (downloaded, uploaded) engine counters.
+    let mut last: HashMap<String, (u64, u64)> = HashMap::new();
+
+    loop {
+        let interval = sample_interval(&state).await;
+        tokio::select! {
+            _ = state.shutdown.cancelled() => {
+                debug!("stats sampler stopping");
+                return;
+            }
+            _ = tokio::time::sleep(interval) => {}
+        }
+
+        // Snapshot the engine (sync, cheap), then persist off the runtime.
+        let rows: Vec<SampleRow> = state
+            .engine
+            .list()
+            .into_iter()
+            .map(|s| SampleRow {
+                info_hash: s.info_hash,
+                name: s.name,
+                size: s.size_bytes,
+                // Account on network-fetched bytes, not bytes-had, so seeds and
+                // resumed data aren't miscounted as downloads.
+                cum_down: s.fetched_bytes,
+                cum_up: s.uploaded_bytes,
+                finished: matches!(s.state, crate::protocol::TorrentState::Seeding),
+            })
+            .collect();
+
+        let ts = unix_now();
+        let mut to_apply = Vec::new();
+        for r in rows {
+            // Unseen torrent baselines at 0: its counters genuinely started at 0
+            // this session, so the current value is all real traffic to count.
+            let (ld, lu) = last.get(&r.info_hash).copied().unwrap_or((0, 0));
+            let (d_down, d_up) = (delta(r.cum_down, ld), delta(r.cum_up, lu));
+            last.insert(r.info_hash.clone(), (r.cum_down, r.cum_up));
+            to_apply.push((r, d_down, d_up));
+        }
+
+        let stats = state.stats.clone();
+        let applied = tokio::task::spawn_blocking(move || {
+            for (r, d_down, d_up) in &to_apply {
+                if let Err(e) = stats.apply_sample(
+                    ts,
+                    &r.info_hash,
+                    &r.name,
+                    r.size,
+                    *d_down,
+                    *d_up,
+                    r.finished,
+                ) {
+                    warn!(error = %e, info_hash = %r.info_hash, "recording stats sample");
+                }
+            }
+            to_apply.len()
+        })
+        .await;
+
+        if let Ok(n) = applied {
+            if n > 0 {
+                debug!(torrents = n, "stats sampled");
+            }
+        }
+
+        // Apply retention to the high-frequency samples table (lifetime totals
+        // are never pruned). `raw:<dur>` keeps raw samples for that window.
+        if let Some(window) = raw_retention(&state).await {
+            let cutoff = ts - window.as_secs() as i64;
+            let stats = state.stats.clone();
+            let _ = tokio::task::spawn_blocking(move || stats.prune_samples(cutoff)).await;
+        }
+    }
+}
+
+struct SampleRow {
+    info_hash: String,
+    name: String,
+    size: u64,
+    cum_down: u64,
+    cum_up: u64,
+    finished: bool,
+}
+
+/// Reset-safe delta: if the counter went backwards, the engine reset it, so the
+/// current value *is* the delta.
+fn delta(current: u64, last: u64) -> u64 {
+    if current >= last {
+        current - last
+    } else {
+        current
+    }
+}
+
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+async fn sample_interval(state: &Arc<AppState>) -> Duration {
+    let raw = state.config().await.stats.sample_interval;
+    humantime::parse_duration(&raw).unwrap_or_else(|_| Duration::from_secs(10))
+}
+
+/// Extract the `raw:<dur>` window from a retention spec like
+/// `"raw:7d,hourly"`. Returns `None` if absent or unparseable (keep forever).
+async fn raw_retention(state: &Arc<AppState>) -> Option<Duration> {
+    let spec = state.config().await.stats.retention;
+    spec.split(',')
+        .map(str::trim)
+        .find_map(|part| part.strip_prefix("raw:"))
+        .and_then(|d| humantime::parse_duration(d).ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delta_is_reset_safe() {
+        assert_eq!(delta(100, 60), 40); // normal growth
+        assert_eq!(delta(100, 100), 0); // no change
+        assert_eq!(delta(30, 100), 30); // counter reset → count current
+    }
+}

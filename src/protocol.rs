@@ -61,8 +61,12 @@ pub struct TorrentSummary {
     pub peers: PeerCount,
     /// Estimated seconds to completion, if known.
     pub eta_secs: Option<u64>,
-    /// Bytes downloaded / uploaded this session.
+    /// Bytes we currently *have* (verified), for progress display.
     pub downloaded_bytes: u64,
+    /// Bytes actually fetched from peers this session (network download). Stays
+    /// 0 for a pure seed; used for durable download accounting.
+    pub fetched_bytes: u64,
+    /// Bytes uploaded to peers this session.
     pub uploaded_bytes: u64,
     /// Last error message, when `state == Error`.
     pub error: Option<String>,
@@ -91,6 +95,10 @@ pub struct AddRequest {
     pub paused: bool,
     pub output_dir: Option<String>,
     pub only_files_regex: Option<String>,
+    /// Direct peer addresses to seed the swarm with (LAN / friend-to-friend),
+    /// e.g. `"192.168.1.5:4240"`. Bypasses discovery for these peers.
+    #[serde(default)]
+    pub peers: Vec<String>,
 }
 
 /// Request body for `POST /share`. Constructed in M2.
@@ -114,6 +122,23 @@ pub struct AddResponse {
     pub already_present: bool,
 }
 
+/// One file within a torrent (for `info` / the Files tab).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileEntry {
+    pub index: usize,
+    pub path: String,
+    pub size_bytes: u64,
+    pub downloaded_bytes: u64,
+}
+
+/// Detailed view of a single torrent (`GET /torrents/:id`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TorrentInfo {
+    pub summary: TorrentSummary,
+    pub magnet: String,
+    pub files: Vec<FileEntry>,
+}
+
 /// Global throughput + swarm snapshot for the top bar / `status` / SSE ticks.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GlobalStats {
@@ -126,6 +151,14 @@ pub struct GlobalStats {
     pub all_time_uploaded: u64,
     /// DHT node count, when the engine is up.
     pub dht_nodes: Option<u32>,
+}
+
+/// Durable per-torrent all-time totals (`GET /torrents/:id/stats`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TorrentTotals {
+    pub info_hash: String,
+    pub downloaded: u64,
+    pub uploaded: u64,
 }
 
 /// Request body for `PATCH /config` — set one dotted key.
