@@ -26,6 +26,12 @@ use super::state::AppState;
 pub async fn run(state: Arc<AppState>) {
     // Per-info-hash last-observed (downloaded, uploaded) engine counters.
     let mut last: HashMap<String, (u64, u64)> = HashMap::new();
+    // Completion notifications: torrents seen mid-download, and those already
+    // notified, so we notify exactly once on the download→complete transition
+    // (and never for a torrent that was already complete when first seen, e.g.
+    // a freshly shared/seeded file).
+    let mut seen_unfinished: std::collections::HashSet<String> = Default::default();
+    let mut notified: std::collections::HashSet<String> = Default::default();
 
     loop {
         let interval = sample_interval(&state).await;
@@ -62,6 +68,16 @@ pub async fn run(state: Arc<AppState>) {
             let (ld, lu) = last.get(&r.info_hash).copied().unwrap_or((0, 0));
             let (d_down, d_up) = (delta(r.cum_down, ld), delta(r.cum_up, lu));
             last.insert(r.info_hash.clone(), (r.cum_down, r.cum_up));
+
+            // Completion notification on the download→complete transition.
+            if r.finished {
+                if seen_unfinished.contains(&r.info_hash) && notified.insert(r.info_hash.clone()) {
+                    crate::notify::notify("seeder — download complete", &r.name);
+                }
+            } else {
+                seen_unfinished.insert(r.info_hash.clone());
+            }
+
             to_apply.push((r, d_down, d_up));
         }
 

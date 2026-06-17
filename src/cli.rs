@@ -76,6 +76,12 @@ pub enum Command {
     Magnet {
         /// Torrent id or info-hash.
         id: String,
+        /// Also render the magnet as a scannable QR code in the terminal.
+        #[arg(long)]
+        qr: bool,
+        /// Copy the magnet to the system clipboard.
+        #[arg(long)]
+        copy: bool,
     },
 
     /// Force a hash recheck.

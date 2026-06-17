@@ -160,6 +160,14 @@ impl DaemonClient {
         Ok(())
     }
 
+    pub async fn set_files(&self, id: &str, changes: Vec<(usize, bool)>) -> Result<()> {
+        let body = crate::protocol::FileSelectRequest { changes };
+        let _: serde_json::Value = self
+            .request_json(Method::POST, &format!("/torrents/{id}/files"), Some(&body))
+            .await?;
+        Ok(())
+    }
+
     pub async fn magnet(&self, id: &str) -> Result<String> {
         let v: serde_json::Value = self
             .request_json(Method::GET, &format!("/torrents/{id}/magnet"), None::<&()>)

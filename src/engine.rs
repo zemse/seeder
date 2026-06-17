@@ -233,6 +233,39 @@ impl Engine {
             .context("removing torrent")
     }
 
+    /// Include/skip files for a torrent. librqbit supports include vs. exclude
+    /// (no priority tiers), so `skip` excludes and any other level includes.
+    /// `changes` is `(file_index, include)`.
+    pub async fn set_files(&self, id: &str, changes: &[(usize, bool)]) -> Result<()> {
+        let handle = self.handle(id)?;
+        let total = handle
+            .with_metadata(|m| m.file_infos.len())
+            .context("file metadata not ready yet")?;
+
+        // Start from the current selection (None = all files selected).
+        let mut set: HashSet<usize> = match handle.only_files() {
+            Some(v) => v.into_iter().collect(),
+            None => (0..total).collect(),
+        };
+        for (idx, include) in changes {
+            if *idx >= total {
+                anyhow::bail!("file index {idx} out of range (0..{total})");
+            }
+            if *include {
+                set.insert(*idx);
+            } else {
+                set.remove(idx);
+            }
+        }
+        if set.is_empty() {
+            anyhow::bail!("refusing to skip all files");
+        }
+        self.session
+            .update_only_files(&handle, &set)
+            .await
+            .context("updating file selection")
+    }
+
     /// The TCP port librqbit is listening on for incoming peers, if bound.
     /// The NAT layer maps this port on the gateway.
     pub fn listen_port(&self) -> Option<u16> {

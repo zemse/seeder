@@ -155,6 +155,13 @@ pub struct GlobalStats {
     pub dht_nodes: Option<u32>,
 }
 
+/// Request body for `POST /torrents/:id/files` — include/skip files.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileSelectRequest {
+    /// `(file_index, include)` pairs; `include=false` skips the file.
+    pub changes: Vec<(usize, bool)>,
+}
+
 /// Relay-role status (`GET /relay/status`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RelayStatus {
