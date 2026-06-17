@@ -19,6 +19,8 @@ clap = { version = "4", features = ["derive", "env"] }
 
 # async runtime (daemon + engine; main is async from the start)
 tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+bytes = "1"
 
 # config / paths
 directories = "6"
@@ -26,6 +28,16 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.9"
 humantime = "2"
+
+# daemon / IPC: HTTP/JSON over a Unix domain socket
+axum = "0.8"
+tower = "0.5"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["client", "client-legacy", "http1", "tokio"] }
+hyperlocal = "0.9"
+http-body-util = "0.1"
+futures-util = "0.3"
+rustix = { version = "1", features = ["fs", "process"] }
 
 # errors
 anyhow = "1"

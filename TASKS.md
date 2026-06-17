@@ -11,14 +11,14 @@ is verifiably done (built/tested/observed). See PLAN.md for full detail.
 - [x] `tracing` logging scaffold (`logging.rs`; file sink wired in M1)
 - [x] **Done:** `seeder --help`, `version`, `config get/set/list` work; config round-trips
 
-## M1 — Daemon + IPC
-- [ ] `seederd` HTTP/JSON over `axum` + `tokio::net::UnixListener` (`run/seeder.sock`, `0600`)
-- [ ] Endpoints: add, ls, status, pause/resume, remove, info, share, health, shutdown
-- [ ] SSE / chunked live-stats stream endpoint
-- [ ] Auto-start-on-first-command: connect → spawn detached (`setsid`) → readiness poll
-- [ ] Single-instance lock (flock-on-pidfile)
-- [ ] Graceful shutdown (`tokio::signal` → `CancellationToken` → unlink socket/PID)
-- [ ] `seeder daemon start/stop/status/restart`
+## M1 — Daemon + IPC ✅
+- [x] `seederd` HTTP/JSON over `axum` + `tokio::net::UnixListener` (`run/seeder.sock`, `0600`)
+- [x] Endpoints: add, ls, status, pause/resume, remove, info, share, health, shutdown
+- [x] SSE / chunked live-stats stream endpoint
+- [x] Auto-start-on-first-command: connect → spawn detached (`setsid`) → readiness poll
+- [x] Single-instance lock (flock-on-pidfile)
+- [x] Graceful shutdown (`tokio::signal` → `CancellationToken` → unlink socket/PID)
+- [x] `seeder daemon start/stop/status/restart`
 
 ## M2 — Engine wired through the daemon
 - [ ] Embed librqbit `Session` (DHT, persistence, `listen_port_range`)
