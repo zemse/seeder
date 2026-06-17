@@ -11,6 +11,8 @@ use ratatui::Frame;
 use crate::protocol::{TorrentState, TorrentSummary};
 use crate::util::{human_bytes, human_eta, progress_bar, ratio};
 
+use crate::nat::Reachability;
+
 use super::app::{App, DetailTab, Filter, SortKey, View};
 
 /// Render the whole UI for the current frame.
@@ -69,14 +71,31 @@ fn render_topbar(f: &mut Frame, app: &App, area: Rect) {
             Style::new().fg(Color::Magenta),
         ),
         Span::raw(format!("   DHT: {dht}   torrents: {}", g.num_torrents)),
+        Span::raw("   "),
+        nat_span(app),
         Span::raw(format!(
-            "   all-time ↓ {} ↑ {} ({})",
+            "   ↕ {} / {} ({})",
             human_bytes(g.all_time_downloaded),
             human_bytes(g.all_time_uploaded),
             ratio(g.all_time_downloaded, g.all_time_uploaded),
         )),
     ]);
     f.render_widget(Paragraph::new(line), area);
+}
+
+/// A colored "NAT: <verdict>" span reflecting reachability.
+fn nat_span(app: &App) -> Span<'static> {
+    match &app.nat {
+        None => Span::styled("NAT: …", Style::new().fg(Color::DarkGray)),
+        Some(nat) => {
+            let (text, color) = match nat.reachability {
+                Reachability::Reachable => ("NAT: ✓ reachable", Color::Green),
+                Reachability::Cgnat => ("NAT: ⚠ CGNAT", Color::Yellow),
+                Reachability::Unknown => ("NAT: ? unknown", Color::Gray),
+            };
+            Span::styled(text, Style::new().fg(color))
+        }
+    }
 }
 
 fn render_filter_tabs(f: &mut Frame, app: &mut App, area: Rect) {

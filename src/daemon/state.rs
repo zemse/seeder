@@ -12,6 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::Config;
 use crate::engine::Engine;
+use crate::nat::NatStatus;
 use crate::paths::Paths;
 use crate::stats_store::StatsStore;
 
@@ -29,6 +30,8 @@ pub struct AppState {
     pub engine: Engine,
     /// Durable down/up accounting.
     pub stats: Arc<StatsStore>,
+    /// Latest NAT/reachability snapshot, refreshed by the NAT manager task.
+    nat: RwLock<NatStatus>,
     /// Tripped to begin graceful shutdown (by a signal or `POST /shutdown`).
     pub shutdown: CancellationToken,
 }
@@ -45,8 +48,19 @@ impl AppState {
             config: RwLock::new(config),
             engine,
             stats,
+            nat: RwLock::new(NatStatus::default()),
             shutdown: CancellationToken::new(),
         }))
+    }
+
+    /// A clone of the latest NAT status.
+    pub async fn nat(&self) -> NatStatus {
+        self.nat.read().await.clone()
+    }
+
+    /// Store a fresh NAT status (called by the NAT manager task).
+    pub async fn set_nat(&self, status: NatStatus) {
+        *self.nat.write().await = status;
     }
 
     /// A clone of the current config.

@@ -194,6 +194,12 @@ impl Engine {
             .context("removing torrent")
     }
 
+    /// The TCP port librqbit is listening on for incoming peers, if bound.
+    /// The NAT layer maps this port on the gateway.
+    pub fn listen_port(&self) -> Option<u16> {
+        self.session.tcp_listen_port()
+    }
+
     /// Global throughput + swarm snapshot, summed across torrents.
     pub fn global_stats(&self) -> GlobalStats {
         let summaries = self.list();

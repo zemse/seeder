@@ -10,6 +10,7 @@ use std::time::Instant;
 
 use ratatui::widgets::TableState;
 
+use crate::nat::NatStatus;
 use crate::protocol::{GlobalStats, TorrentInfo, TorrentState, TorrentSummary};
 
 /// Which top-level screen is showing.
@@ -145,6 +146,7 @@ pub struct HotZones {
 pub struct App {
     pub torrents: Vec<TorrentSummary>,
     pub global: GlobalStats,
+    pub nat: Option<NatStatus>,
     pub view: View,
     pub filter: Filter,
     pub sort: SortKey,
@@ -166,6 +168,7 @@ impl App {
         Self {
             torrents: Vec::new(),
             global: GlobalStats::default(),
+            nat: None,
             view: View::Home,
             filter: Filter::All,
             sort: SortKey::Name,

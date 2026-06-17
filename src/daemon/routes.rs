@@ -69,6 +69,7 @@ async fn health(State(s): State<Arc<AppState>>) -> Json<Health> {
         uptime_secs: s.uptime_secs(),
         relay_enabled: cfg.relay.enabled,
         num_torrents: s.engine.list().len(),
+        nat: s.nat().await,
     })
 }
 

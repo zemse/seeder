@@ -26,6 +26,8 @@ pub struct Health {
     /// Whether the relay role is currently enabled.
     pub relay_enabled: bool,
     pub num_torrents: usize,
+    /// NAT reachability snapshot (see [`crate::nat`]).
+    pub nat: crate::nat::NatStatus,
 }
 
 /// Lifecycle state of a torrent, mapped onto librqbit's states plus the
