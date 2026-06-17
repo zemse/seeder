@@ -168,6 +168,9 @@ async fn refresh(app: &mut App, client: &DaemonClient) {
     if let Ok(stats) = client.stats().await {
         app.global = stats;
     }
+    if let Ok(health) = client.health().await {
+        app.nat = Some(health.nat);
+    }
     // Keep the open detail view live.
     if app.view == View::Detail {
         if let Some(id) = app.detail.as_ref().map(|d| d.summary.id.to_string()) {

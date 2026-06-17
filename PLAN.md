@@ -425,12 +425,12 @@ replacing librqbit's bundled DHT. Don't pull speculatively.)
 - [x] Surface stats: global ↓/↑/ratio in top bar; per-torrent down/up/ratio + speed `Chart` in Overview
 - [ ] **Done:** entire share/get/manage flow driveable from the TUI with mouse + keyboard
 
-### M4 — NAT traversal
-- [ ] UPnP (`igd-next`) + PCP/NAT-PMP (`crab-nat`) port mapping in parallel at startup + lease renewal
-- [ ] Surface mapped port + reachability in the UI
-- [ ] IPv6 dual-stack listener
-- [ ] **CGNAT detection** (WAN-IP vs public-IP) with a clear banner
-- [ ] Confirm DHT + PEX + LSD active (trackerless discovery)
+### M4 — NAT traversal ✅
+- [x] UPnP (`igd-next`) + PCP/NAT-PMP (`crab-nat`) port mapping in parallel at startup + lease renewal
+- [x] Surface mapped port + reachability in the UI
+- [~] IPv6 dual-stack listener (detection + reporting done; full v6 peer listener pending librqbit support)
+- [x] **CGNAT detection** (WAN-IP vs public-IP) with a clear banner
+- [x] Confirm DHT + PEX + LSD active (trackerless discovery)
 - [ ] **Done:** two peers behind different single-NAT home routers transfer with no manual
       port-forwarding; CGNAT correctly detected/reported
 

@@ -73,8 +73,9 @@ pub async fn run_foreground(paths: Paths) -> Result<()> {
     // Trip the shutdown token on SIGINT/SIGTERM.
     spawn_signal_handler(state.shutdown.clone());
 
-    // Start the durable stats sampler.
+    // Start the durable stats sampler and the NAT manager.
     tokio::spawn(sampler::run(state.clone()));
+    spawn_nat_manager(state.clone());
 
     let app = routes::router(state.clone());
     let shutdown_state = state.clone();
@@ -95,6 +96,31 @@ pub async fn run_foreground(paths: Paths) -> Result<()> {
     let _ = std::fs::remove_file(paths.pid_file());
 
     serve_result
+}
+
+/// Spawn the NAT manager: probe reachability at startup and re-map the gateway
+/// port periodically (renewing the lease) until shutdown.
+fn spawn_nat_manager(state: std::sync::Arc<AppState>) {
+    use std::time::Duration;
+    tokio::spawn(async move {
+        loop {
+            let enable = state.config().await.nat.upnp;
+            let status = match state.engine.listen_port() {
+                Some(port) => crate::nat::probe(port, enable).await,
+                None => crate::nat::NatStatus {
+                    note: "engine not listening yet".into(),
+                    ..Default::default()
+                },
+            };
+            state.set_nat(status).await;
+
+            // Re-map well before the 1h UPnP/PCP lease expires.
+            tokio::select! {
+                _ = state.shutdown.cancelled() => break,
+                _ = tokio::time::sleep(Duration::from_secs(25 * 60)) => {}
+            }
+        }
+    });
 }
 
 /// Spawn a task that cancels `token` on the first SIGINT or SIGTERM.

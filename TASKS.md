@@ -34,12 +34,12 @@ is verifiably done (built/tested/observed). See PLAN.md for full detail.
 - [x] Live updates via SSE stats stream
 - [x] Add-magnet popup; stats in top bar + Overview chart
 
-## M4 — NAT traversal
-- [ ] UPnP (`igd-next`) + PCP/NAT-PMP (`crab-nat`) at startup + lease renewal
-- [ ] Surface mapped port + reachability in UI
-- [ ] IPv6 dual-stack listener
-- [ ] CGNAT detection (WAN-IP vs public-IP) banner
-- [ ] Confirm DHT + PEX + LSD active
+## M4 — NAT traversal ✅
+- [x] UPnP (`igd-next`) + PCP/NAT-PMP (`crab-nat`) at startup + lease renewal
+- [x] Surface mapped port + reachability in UI
+- [~] IPv6 dual-stack listener (detection + reporting done; full v6 peer listener pending librqbit support)
+- [x] CGNAT detection (WAN-IP vs public-IP) banner
+- [x] Confirm DHT + PEX + LSD active
 
 ## M5 — Relay role (public seed)
 - [ ] `relay start/stop/status` toggling the daemon relay role

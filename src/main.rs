@@ -11,6 +11,7 @@ mod config;
 mod daemon;
 mod engine;
 mod logging;
+mod nat;
 mod paths;
 mod protocol;
 mod stats_store;
@@ -108,6 +109,19 @@ async fn cmd_daemon(paths: &Paths, cmd: DaemonCommand) -> Result<()> {
                     h.num_torrents,
                     if h.relay_enabled { "on" } else { "off" }
                 );
+                println!("NAT: {} — {}", h.nat.reachability.label(), h.nat.note);
+                if let Some(ip) = h.nat.external_ip {
+                    println!(
+                        "external: {ip}{}",
+                        h.nat
+                            .mapped_port
+                            .map(|p| format!(":{p}"))
+                            .unwrap_or_default()
+                    );
+                }
+                if let Some(v6) = h.nat.ipv6 {
+                    println!("ipv6: {v6} (global)");
+                }
                 Ok(())
             }
             None => {
