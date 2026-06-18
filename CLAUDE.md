@@ -9,9 +9,13 @@ sharing of large files via magnet links. macOS + Linux.
 - `RESEARCH.md` — the design research behind it.
 - `TASKS.md` — the live backlog. Check items off only when verifiably done.
 - `docs/` — deep-dives (`hard-nat-spike.md`, `gui-research.md`, …).
-- Layout: `src/cli.rs` (CLI), `src/daemon/` (axum-over-Unix-socket daemon),
-  `src/engine.rs` (librqbit wrapper), `src/tui/` (ratatui UI),
-  `src/protocol.rs` (the IPC contract).
+- Layout: this is a **Cargo workspace**. The `seeder` binary is at the repo
+  root (`src/cli.rs` CLI, `src/daemon/` axum-over-Unix-socket daemon,
+  `src/engine.rs` librqbit wrapper, `src/tui/` ratatui UI, `src/protocol.rs`
+  IPC contract). Library crates live under `crates/`:
+  - `crates/apibay` — async, fault-tolerant client for the apibay JSON API
+    (the backend behind The Pirate Bay + mirrors). Lenient deserialization so
+    API changes degrade to defaults instead of panicking; configurable base URL.
 
 ## Engine dependency — ikatson/rqbit (librqbit)
 
