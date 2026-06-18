@@ -88,9 +88,8 @@ is verifiably done (built/tested/observed). See PLAN.md for full detail.
       `zip` dependency for an in-TUI lister (not worth the weight).
 
 ## Upstream — librqbit
-- [ ] `ManagedTorrent` exposes no public accessor for a torrent's resolved
-      output folder (`shared().options.output_folder` is `pub(crate)`). We
-      reconstruct on-disk paths from the session download dir, which is wrong
-      when a per-torrent `output_folder` override was used at add time. Ask
-      upstream to add `ManagedTorrent::output_folder()` (or a per-file absolute
-      path). Low effort, broadly useful. Flag per contribution policy.
+- [x] Filed: public accessor for a torrent's resolved output folder on
+      `ManagedTorrent` (`shared().options.output_folder` is `pub(crate)`; still
+      so in 9.0.0-rc.0). → ikatson/rqbit#609. Offered to send a PR; follow up
+      if they're receptive. Until it lands we reconstruct paths from the
+      session download dir (wrong only for per-torrent output_folder overrides).
