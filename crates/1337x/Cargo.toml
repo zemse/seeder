@@ -1,0 +1,25 @@
+# Directory is `1337x` (the site's name); the crate is `x1337` because Rust
+# crate names can't start with a digit.
+[package]
+name = "x1337"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Async Rust client for 1337x — HTML-scraping search + magnet extraction, with Cloudflare-challenge detection and mirror fallback"
+authors = ["Soham Zemse <soham@zemse.in>"]
+license = "Apache-2.0"
+repository = "https://github.com/zemse/seeder"
+keywords = ["bittorrent", "1337x", "torrent", "magnet", "scraper"]
+categories = ["api-bindings", "web-programming::http-client"]
+
+[lib]
+name = "x1337"
+
+[dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+# 1337x has no JSON API, so results are scraped from HTML.
+scraper = "0.23"
+thiserror = "2"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

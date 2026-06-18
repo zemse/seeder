@@ -1,7 +1,7 @@
 # This repo is a Cargo workspace (monorepo): the `seeder` binary at the root,
 # plus library crates under `crates/`. The root package is implicitly a member.
 [workspace]
-members = ["crates/apibay"]
+members = ["crates/*"]
 resolver = "2"
 
 [package]

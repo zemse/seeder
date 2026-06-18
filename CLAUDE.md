@@ -16,6 +16,14 @@ sharing of large files via magnet links. macOS + Linux.
   - `crates/apibay` — async, fault-tolerant client for the apibay JSON API
     (the backend behind The Pirate Bay + mirrors). Lenient deserialization so
     API changes degrade to defaults instead of panicking; configurable base URL.
+  - `crates/yts` — async client for the YTS/YIFY movie-torrent JSON API
+    (`yts.mx/api/v2`); same lenient-typing pattern. Movies only.
+  - `crates/1337x` — async client for 1337x (crate name `x1337` — Rust crate
+    names can't start with a digit). No JSON API, so it scrapes HTML via
+    `scraper`; detects Cloudflare challenges and returns a clean `Blocked`
+    error. 1337x is Cloudflare-gated, so it only works from un-gated networks.
+  - All three source crates expose `Client::with_base_url(...)` and a
+    `.magnet()` builder; designed to feed magnets straight into `seeder`.
 
 ## Engine dependency — ikatson/rqbit (librqbit)
 
