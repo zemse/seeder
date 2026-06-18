@@ -9,7 +9,7 @@ use ratatui::widgets::{Block, Borders, Cell, Clear, Gauge, Paragraph, Row, Table
 use ratatui::Frame;
 
 use crate::protocol::{TorrentState, TorrentSummary};
-use crate::util::{human_bytes, human_eta, progress_bar, ratio};
+use crate::util::{human_bytes, human_eta, progress_bar, ratio, sparkline};
 
 use crate::nat::Reachability;
 
@@ -168,13 +168,23 @@ fn filter_matches(filter: Filter, t: &TorrentSummary) -> bool {
     }
 }
 
-const COLUMNS: [(&str, SortKey, u16); 5] = [
+// (label, sort key, fixed width). Width 0 means "flex" (the Name column).
+const COLUMNS: [(&str, SortKey, u16); 6] = [
     ("Name", SortKey::Name, 0),
-    ("Size", SortKey::Size, 10),
-    ("Progress", SortKey::Progress, 22),
-    ("Down", SortKey::Down, 11),
-    ("Up", SortKey::Up, 11),
+    ("Size", SortKey::Size, 9),
+    ("Progress", SortKey::Progress, 16),
+    ("↓ Down", SortKey::Down, 11),
+    ("↑ Up", SortKey::Up, 22),
+    ("Ratio", SortKey::Ratio, 7),
 ];
+
+/// Sum of the fixed column widths plus inter-column spacing, used to size the
+/// flexible Name column. Keep in sync with `COLUMNS` and the `widths` below.
+fn fixed_cols_width() -> u16 {
+    let fixed: u16 = COLUMNS.iter().map(|(_, _, w)| *w).sum();
+    // ratatui draws one space between columns.
+    fixed + (COLUMNS.len() as u16 - 1)
+}
 
 fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
     let indices = app.filtered_indices();
@@ -184,7 +194,7 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
     let mut x = area.x;
     for (label, key, w) in COLUMNS {
         let width = if w == 0 {
-            area.width.saturating_sub(10 + 22 + 11 + 11 + 4)
+            area.width.saturating_sub(fixed_cols_width())
         } else {
             w
         };
@@ -210,38 +220,64 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
 
     let rows: Vec<Row> = indices
         .iter()
-        .map(|&i| {
+        .enumerate()
+        .map(|(display_idx, &i)| {
             let t = &app.torrents[i];
             let color = state_color(t.state);
             let bar = format!(
                 "{} {:>3.0}%",
-                progress_bar(t.progress, 10),
+                progress_bar(t.progress, 8),
                 t.progress * 100.0
             );
-            Row::new(vec![
+
+            // Down: rate while downloading, otherwise the lifecycle state so the
+            // row never reads blank (e.g. "Seeding", "Paused").
+            let down_cell = if t.down_bps > 0 {
+                Cell::from(format!("↓ {}/s", human_bytes(t.down_bps)))
+                    .style(Style::new().fg(Color::Blue))
+            } else {
+                Cell::from(format!("{:?}", t.state)).style(Style::new().fg(color))
+            };
+
+            // Up: ALWAYS show the current upload rate plus a recent-activity
+            // sparkline, so an actively-seeding torrent visibly uploads rather
+            // than looking idle. Magenta when live, dim when quiet.
+            let up_text = format!(
+                "↑ {}/s {}",
+                human_bytes(t.up_bps),
+                sparkline(&app.up_samples(t.id))
+            );
+            let up_cell = Cell::from(up_text).style(if t.up_bps > 0 {
+                Style::new().fg(Color::Magenta)
+            } else {
+                Style::new().fg(Color::DarkGray)
+            });
+
+            let row = Row::new(vec![
                 Cell::from(t.name.clone()),
                 Cell::from(human_bytes(t.size_bytes)),
                 Cell::from(bar).style(Style::new().fg(color)),
-                Cell::from(if t.down_bps > 0 {
-                    format!("{}/s", human_bytes(t.down_bps))
-                } else {
-                    format!("{:?}", t.state)
-                }),
-                Cell::from(if t.up_bps > 0 {
-                    format!("{}/s", human_bytes(t.up_bps))
-                } else {
-                    human_eta(t.eta_secs)
-                }),
-            ])
+                down_cell,
+                up_cell,
+                Cell::from(ratio(t.downloaded_bytes, t.uploaded_bytes)),
+            ]);
+            // Subtle hover tint; the brighter selection highlight (below) wins
+            // when the hovered row is also the selected one.
+            if app.hovered == Some(display_idx) {
+                row.style(Style::new().bg(Color::Indexed(237)))
+            } else {
+                row
+            }
         })
         .collect();
 
     let widths = [
         Constraint::Min(20),
-        Constraint::Length(10),
+        Constraint::Length(9),
+        Constraint::Length(16),
+        Constraint::Length(11),
         Constraint::Length(22),
-        Constraint::Length(11),
-        Constraint::Length(11),
+        Constraint::Length(7),
     ];
     let table = Table::new(rows, widths)
         .header(Row::new(header_cells))
@@ -337,9 +373,14 @@ fn render_overview(f: &mut Frame, app: &App, area: Rect) {
         kv("size", human_bytes(s.size_bytes)),
         kv("downloaded", human_bytes(s.downloaded_bytes)),
         kv("uploaded", human_bytes(s.uploaded_bytes)),
+        kv("share ratio", ratio(s.downloaded_bytes, s.uploaded_bytes)),
         kv(
             "down / up",
-            format!("{}/s  {}/s", human_bytes(s.down_bps), human_bytes(s.up_bps)),
+            format!(
+                "↓ {}/s   ↑ {}/s",
+                human_bytes(s.down_bps),
+                human_bytes(s.up_bps)
+            ),
         ),
         kv(
             "peers",
@@ -385,8 +426,19 @@ fn render_files(f: &mut Frame, app: &App, area: Rect) {
             Constraint::Min(10),
         ],
     )
-    .header(Row::new(["#", "Progress", "Size", "Path"]).style(Style::new().bold()));
-    f.render_widget(table, area);
+    .header(Row::new(["#", "Progress", "Size", "Path"]).style(Style::new().bold()))
+    .row_highlight_style(
+        Style::new()
+            .bg(Color::DarkGray)
+            .add_modifier(Modifier::BOLD),
+    )
+    .highlight_symbol("▸ ");
+
+    // Local selection state (clamped); `j/k` move it, `o/f` act on it.
+    let sel = app.detail_file.min(d.files.len().saturating_sub(1));
+    let mut state = ratatui::widgets::TableState::default();
+    state.select(Some(sel));
+    f.render_stateful_widget(table, area, &mut state);
 }
 
 fn render_peers(f: &mut Frame, app: &App, area: Rect) {
@@ -434,8 +486,9 @@ fn render_keybar(f: &mut Frame, area: Rect, keys: &str) {
 }
 
 const HOME_KEYS: &str =
-    " a add  p pause/resume  r remove  R +data  M magnet  s sort  Tab filter  Enter details  q quit ";
-const DETAIL_KEYS: &str = " Tab switch tab  p pause/resume  M magnet  Esc back  q quit ";
+    " a add  p pause  r remove  M magnet  o open  f reveal  s sort  Tab filter  Enter details  q quit ";
+const DETAIL_KEYS: &str =
+    " Tab switch tab  j/k file  p pause/resume  M magnet  o open  f reveal  Esc back  q quit ";
 
 fn kv(key: &str, value: String) -> Line<'static> {
     Line::from(vec![
@@ -463,5 +516,69 @@ fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
         y: area.y + (area.height.saturating_sub(h)) / 2,
         width: w,
         height: h,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::{PeerCount, TorrentState, TorrentSummary};
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    fn seeding_torrent() -> TorrentSummary {
+        let mib = 1024 * 1024;
+        TorrentSummary {
+            id: 0,
+            info_hash: "abc".into(),
+            name: "demo.iso".into(),
+            size_bytes: mib,
+            progress: 1.0,
+            state: TorrentState::Seeding,
+            down_bps: 0,
+            up_bps: 90_000, // ~87.9 KiB/s
+            seeds: PeerCount::default(),
+            peers: PeerCount::default(),
+            eta_secs: None,
+            downloaded_bytes: mib,
+            fetched_bytes: mib,
+            uploaded_bytes: 2 * mib, // share ratio = 2.00
+            error: None,
+            data_path: String::new(),
+        }
+    }
+
+    /// Render one Home frame and flatten the cell buffer to a string.
+    fn render_home_text(app: &mut App) -> String {
+        let mut term = Terminal::new(TestBackend::new(150, 12)).unwrap();
+        term.draw(|f| render(f, app)).unwrap();
+        let buf = term.backend().buffer();
+        let area = *buf.area();
+        let mut s = String::new();
+        for y in 0..area.height {
+            for x in 0..area.width {
+                s.push_str(buf[(x, y)].symbol());
+            }
+        }
+        s
+    }
+
+    #[test]
+    fn seeding_row_shows_live_upload_ratio_and_sparkline() {
+        let mut app = App::new();
+        // Two polls so the upload-history ring has samples for the sparkline.
+        app.set_torrents(vec![seeding_torrent()]);
+        app.set_torrents(vec![seeding_torrent()]);
+        let text = render_home_text(&mut app);
+
+        assert!(text.contains("↑ Up"), "up-speed column header missing");
+        assert!(text.contains("Ratio"), "ratio column header missing");
+        assert!(text.contains("87.9 KiB/s"), "live upload rate missing");
+        assert!(text.contains("2.00"), "share ratio (2.00) missing");
+        let sparks = "▁▂▃▄▅▆▇█";
+        assert!(
+            text.chars().any(|c| sparks.contains(c)),
+            "upload sparkline missing"
+        );
     }
 }

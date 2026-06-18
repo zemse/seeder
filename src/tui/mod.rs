@@ -110,6 +110,22 @@ async fn exec_action(app: &mut App, client: &DaemonClient, action: Action) {
             app.should_quit = true;
             return;
         }
+        // Local OS actions (the daemon shares this host): no daemon round-trip
+        // and no refresh needed.
+        Action::OpenPath(path) => {
+            match crate::open::open(&path) {
+                Ok(()) => app.set_status(format!("opening {path}")),
+                Err(e) => app.set_status(format!("open failed: {e}")),
+            }
+            return;
+        }
+        Action::RevealPath(path) => {
+            match crate::open::reveal(&path) {
+                Ok(()) => app.set_status("revealing in file manager"),
+                Err(e) => app.set_status(format!("reveal failed: {e}")),
+            }
+            return;
+        }
         Action::Pause(id) => client
             .pause(&id)
             .await
@@ -140,6 +156,7 @@ async fn exec_action(app: &mut App, client: &DaemonClient, action: Action) {
                 app.detail = Some(info);
                 app.view = View::Detail;
                 app.detail_tab = app::DetailTab::Overview;
+                app.detail_file = 0;
                 Ok(None)
             }
             Err(e) => Err(e),
