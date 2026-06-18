@@ -37,7 +37,9 @@ is verifiably done (built/tested/observed). See PLAN.md for full detail.
 ## M4 — NAT traversal ✅
 - [x] UPnP (`igd-next`) + PCP/NAT-PMP (`crab-nat`) at startup + lease renewal
 - [x] Surface mapped port + reachability in UI
-- [~] IPv6 dual-stack listener (detection + reporting done; full v6 peer listener pending librqbit support)
+- [~] IPv6 dual-stack listener (detection + reporting done; full v6 peer
+      listener unblocked by the `librqbit-9-bump` branch — librqbit 9 binds
+      dual-stack via `librqbit-dualstack-sockets`. Lands when 9.x stabilises.)
 - [x] CGNAT detection (WAN-IP vs public-IP) banner
 - [x] Confirm DHT + PEX + LSD active
 
@@ -49,11 +51,17 @@ is verifiably done (built/tested/observed). See PLAN.md for full detail.
       allow-list 403s disallowed adds; `relay.retention` expires re-seeded data
       via the sampler — `enforce_retention` + `torrents_completed_before`)
 
-## M6 — Hard-NAT (stretch) — spike done, impl deferred
-- [ ] Spike BEP 55 holepunch on librqbit-utp
-- [~] BEP 55 holepunch over µTP — BLOCKED on engine (no µTP in 8.1). See docs/hard-nat-spike.md
+## M6 — Hard-NAT (stretch) — engine unblocked on a branch
+- [x] Spike BEP 55 holepunch on librqbit-utp — done: the `librqbit-9-bump`
+      branch upgrades to librqbit 9.0.0-rc.0, which integrates `librqbit-utp`
+      (BEP 29 µTP) and binds the listener `TcpAndUtp`. Builds, all 60 tests
+      pass, live download verified. 9.x is still a PRE-RELEASE → not merged.
+- [~] BEP 55 holepunch over µTP — engine prerequisite (µTP) now available on
+      the branch; the holepunch/rendezvous layer itself is still a separate
+      subsystem to build. See docs/hard-nat-spike.md.
 - [~] TURN-style live byte relay — deferred (separate infra; M5 relay covers the practical case)
-- [~] Web-seed (BEP 19) — BLOCKED: librqbit 8.1 has no url-list support. See spike.
+- [~] Web-seed (BEP 19) — was BLOCKED on librqbit 8.1; revisit on the 9.x
+      branch (check url-list support before implementing).
 
 ## M7 — Polish ✅
 - [x] QR code for magnets + clipboard copy
@@ -75,10 +83,9 @@ is verifiably done (built/tested/observed). See PLAN.md for full detail.
       (`Engine::resolve_id`: numeric id, full 40-hex, or unambiguous hex prefix)
 - [x] Per-file open/reveal from the Detail → Files tab (`j/k` select a file,
       `o`/`f` act on it; whole-torrent otherwise)
-- [ ] In-TUI peek inside an archive (`.zip`/`.tar`) without extracting — list the
-      central directory. Needs a `zip` dep; for now `o` defers to the OS opener
-      (Finder/Archive Utility shows contents safely). DEFERRED — pending the
-      dependency decision (see below).
+- [x] Peek inside an archive — covered by the OS opener (`o`): Finder /
+      Archive Utility lists `.zip`/`.tar` contents safely. Decided against a
+      `zip` dependency for an in-TUI lister (not worth the weight).
 
 ## Upstream — librqbit
 - [ ] `ManagedTorrent` exposes no public accessor for a torrent's resolved
