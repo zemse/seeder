@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 use super::state::AppState;
 
@@ -116,7 +116,53 @@ pub async fn run(state: Arc<AppState>) {
 
         // Apply global rate limits and the relay egress-cap cost guard.
         enforce_limits(&state).await;
+        // Relay store-and-forward: expire re-seeded data past its retention.
+        enforce_retention(&state, ts).await;
     }
+}
+
+/// When the relay role is on and `relay.retention` is a finite window, remove
+/// (with data) any re-seeded torrent that finished downloading longer ago than
+/// the window — the store-and-forward TTL that keeps a relay's disk bounded.
+/// `relay.retention = "keep"`/empty means never expire.
+async fn enforce_retention(state: &Arc<AppState>, now_ts: i64) {
+    let cfg = state.config().await;
+    if !cfg.relay.enabled {
+        return;
+    }
+    let Some(window) = parse_retention(&cfg.relay.retention) else {
+        return;
+    };
+    let cutoff = now_ts - window.as_secs() as i64;
+    let expired = match state.stats.torrents_completed_before(cutoff) {
+        Ok(h) if !h.is_empty() => h,
+        _ => return,
+    };
+    // Only act on torrents still managed by the engine (skip already-removed
+    // ones, whose durable stats row lingers by design).
+    let live: std::collections::HashSet<String> = state
+        .engine
+        .list()
+        .into_iter()
+        .map(|s| s.info_hash)
+        .collect();
+    for hash in expired.into_iter().filter(|h| live.contains(h)) {
+        match state.engine.remove(&hash, true).await {
+            Ok(()) => info!(%hash, "relay retention: expired re-seeded data removed"),
+            Err(e) => warn!(%hash, error = %e, "relay retention: removal failed"),
+        }
+    }
+}
+
+/// Parse a `relay.retention` value into an expiry window. `"keep"`, `"forever"`,
+/// or empty mean "never expire" (`None`); otherwise a humantime duration
+/// like `"7d"` / `"48h"`.
+fn parse_retention(spec: &str) -> Option<Duration> {
+    let s = spec.trim();
+    if s.is_empty() || s.eq_ignore_ascii_case("keep") || s.eq_ignore_ascii_case("forever") {
+        return None;
+    }
+    humantime::parse_duration(s).ok()
 }
 
 /// Apply the configured global bandwidth limits, and — when the relay role is
@@ -204,5 +250,16 @@ mod tests {
         assert_eq!(delta(100, 60), 40); // normal growth
         assert_eq!(delta(100, 100), 0); // no change
         assert_eq!(delta(30, 100), 30); // counter reset → count current
+    }
+
+    #[test]
+    fn retention_keep_means_never_expire() {
+        assert_eq!(parse_retention("keep"), None);
+        assert_eq!(parse_retention("forever"), None);
+        assert_eq!(parse_retention(""), None);
+        assert_eq!(parse_retention("  "), None);
+        assert_eq!(parse_retention("7d"), Some(Duration::from_secs(7 * 86400)));
+        assert_eq!(parse_retention("48h"), Some(Duration::from_secs(48 * 3600)));
+        assert_eq!(parse_retention("bogus"), None);
     }
 }

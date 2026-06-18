@@ -143,6 +143,23 @@ impl StatsStore {
         Ok(row)
     }
 
+    /// Info-hashes whose data finished downloading before `cutoff_ts`. Used by
+    /// the relay role to expire re-seeded data once it's older than the
+    /// configured retention window (only completed torrents are candidates —
+    /// an in-progress download is never auto-removed).
+    pub fn torrents_completed_before(&self, cutoff_ts: i64) -> Result<Vec<String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT info_hash FROM torrents \
+             WHERE completed_at IS NOT NULL AND completed_at < ?1",
+        )?;
+        let hashes = stmt
+            .query_map(params![cutoff_ts], |r| r.get::<_, String>(0))?
+            .filter_map(|r| r.ok())
+            .collect();
+        Ok(hashes)
+    }
+
     /// Delete time-series samples older than `cutoff_ts` (retention). Lifetime
     /// totals in `torrents`/`totals` are never pruned.
     pub fn prune_samples(&self, cutoff_ts: i64) -> Result<usize> {
@@ -221,6 +238,23 @@ mod tests {
         assert_eq!(aa.downloaded, 15);
         assert_eq!(aa.uploaded, 3);
         assert!(s.torrent_totals("missing").unwrap().is_none());
+    }
+
+    #[test]
+    fn completed_before_lists_only_old_finished_torrents() {
+        let s = StatsStore::open_in_memory().unwrap();
+        // "aa" finished at ts=100, "bb" finished at ts=300, "cc" never finished.
+        s.apply_sample(100, "aa", "t", 1000, 10, 1, true).unwrap();
+        s.apply_sample(300, "bb", "u", 1000, 10, 1, true).unwrap();
+        s.apply_sample(120, "cc", "v", 1000, 10, 1, false).unwrap();
+
+        let expired = s.torrents_completed_before(200).unwrap();
+        assert_eq!(expired, vec!["aa".to_string()]); // bb too new, cc unfinished
+
+        // Cutoff after both → both finished ones, not cc.
+        let mut all = s.torrents_completed_before(400).unwrap();
+        all.sort();
+        assert_eq!(all, vec!["aa".to_string(), "bb".to_string()]);
     }
 
     #[test]
