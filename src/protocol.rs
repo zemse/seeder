@@ -72,6 +72,11 @@ pub struct TorrentSummary {
     pub uploaded_bytes: u64,
     /// Last error message, when `state == Error`.
     pub error: Option<String>,
+    /// Absolute path to the torrent's data on disk — the file itself for a
+    /// single-file torrent, or the containing folder for a multi-file one. Lets
+    /// the TUI open/reveal the download. Empty until metadata has resolved.
+    #[serde(default)]
+    pub data_path: String,
 }
 
 /// `connected(total)` pair, rendered as e.g. `3 (7)`.
