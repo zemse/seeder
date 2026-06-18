@@ -1,127 +1,205 @@
 # seeder
 
-A pure-Rust BitTorrent client for **easy friend-to-friend sharing of large
-files** — photo libraries, drone footage, anything over a few GB — via magnet
-links, with no paid host in the middle. One binary that is a **CLI**, a
-background **daemon**, and a mouse-driven **TUI**.
+[![crates.io](https://img.shields.io/crates/v/seeder.svg)](https://crates.io/crates/seeder)
+[![license](https://img.shields.io/crates/l/seeder.svg)](./LICENSE)
 
-Built on [`librqbit`](https://github.com/ikatson/rqbit) for the BitTorrent
-engine, with our own NAT-traversal layer, durable stats, a relay role, and a
-ratatui terminal UI.
+**Send big files to a friend, peer-to-peer, with no cloud in the middle.**
 
-> Platforms: **macOS + Linux**. See `PLAN.md` / `RESEARCH.md` for the full
-> design and `docs/` for deep-dives.
+`seeder` is a pure-Rust BitTorrent client built for one job: sharing large files
+— photo libraries, drone footage, datasets, anything too big to email — directly
+between people. You `share` a folder, it prints a magnet link, your friend pastes
+that link, and the bytes flow straight from your disk to theirs. **No account, no
+upload to a third-party host, no size limit.** The magnet link *is* the share.
 
-## Quickstart
+One binary, three faces: a **CLI**, a background **daemon**, and a mouse-driven
+**TUI**. macOS + Linux.
 
 ```sh
-# Share a folder or file → prints a magnet link and starts seeding
-seeder share ~/DroneShots/
-# magnet:?xt=urn:btih:…&dn=DroneShots
+# You:
+seeder share ~/DroneShots/          # → prints a magnet link, starts seeding
 
-# Your friend fetches it (the daemon auto-starts on first use)
-seeder "magnet:?xt=urn:btih:…"
-
-# Watch progress
-seeder ls
-seeder status --watch
-
-# Open the full-screen TUI (mouse + keyboard)
-seeder
+# Your friend:
+seeder "magnet:?xt=urn:btih:…"      # → downloads it, then re-seeds
 ```
 
-That's the whole flow: **no account, no upload to a third party.** The data
-stays on your disk and is pulled peer-to-peer; the magnet link *is* the share.
+---
+
+## Install
+
+```sh
+cargo install seeder
+```
+
+That's it — `seeder` is now on your `PATH`. (Needs a [Rust toolchain](https://rustup.rs).)
+
+<details>
+<summary>Other ways</summary>
+
+```sh
+# From a checkout
+cargo install --path .
+
+# Prebuilt macOS + Linux binaries are attached to each GitHub release.
+```
+</details>
+
+## Quick start
+
+The whole flow is two people and two commands.
+
+**1. Share** a file or folder — `seeder` makes a torrent, prints its magnet link,
+and starts seeding from where the data already sits (nothing is copied):
+
+```sh
+seeder share ~/DroneShots/
+# magnet:?xt=urn:btih:…&dn=DroneShots
+```
+
+Send that magnet link to your friend however you like (chat, email, a QR code —
+`seeder magnet <id> --qr`).
+
+**2. Download** — your friend pastes the link. The background daemon auto-starts
+on the first command; there's nothing to set up:
+
+```sh
+seeder "magnet:?xt=urn:btih:…"
+```
+
+**3. Watch** it go:
+
+```sh
+seeder ls                 # one-line table of every torrent
+seeder status --watch     # live throughput, refreshing
+seeder                    # …or open the full-screen TUI
+```
+
+When the download finishes, your friend keeps seeding too, so the more people
+share a file, the faster it gets.
+
+## The TUI
+
+Run `seeder` with no arguments for a full-screen, mouse-and-keyboard interface:
+
+- A **sortable table** of your torrents with live progress bars, and — because
+  this is a *sharing* tool — an always-visible **upload rate, a recent-activity
+  sparkline, and share ratio** per row, so a torrent that's actively seeding
+  reads as busy, not idle.
+- Filter **tabs + sidebar** (All / Downloading / Seeding / Completed / Paused)
+  with live counts.
+- A top bar with global up/down speed, DHT health, and your **NAT reachability**.
+- `Enter` opens a **detail inspector** (Overview / Files / Peers / Trackers).
+- Full mouse: click tabs, rows, and column headers to sort; scroll to navigate;
+  hover to highlight.
+
+| Key | Action | | Key | Action |
+|----|----|----|----|----|
+| `j` `k` / ↑ ↓ | move | | `o` | **open** the file/folder |
+| `Enter` | details | | `f` | reveal in file manager |
+| `a` | add a magnet | | `M` | copy magnet link |
+| `p` | pause / resume | | `s` | cycle sort column |
+| `r` | remove | | `Tab` | next filter |
+| `q` | quit | | `Esc` | back |
+
+In the detail **Files** tab, `j`/`k` pick a file and `o`/`f` open or reveal just
+that one.
+
+## Where are my files?
+
+Two separate places:
+
+| What | Where (default) | Change it with |
+|------|-----------------|----------------|
+| **Downloaded content** (the actual files) | `~/Downloads/seeder/` | `seeder config set download_dir <path>` |
+| App state (config, stats, resume data, socket) | `~/.seeder/` | `$SEEDER_HOME` env var |
+
+So the bytes you download and seed live under `~/Downloads/seeder/`; everything
+*about* your torrents (KB-scale metadata, how the daemon remembers them across
+restarts) lives under `~/.seeder/`. In the TUI, press `o` on a torrent to open
+its file, or `f` to reveal it in Finder / your file manager.
+
+## Command reference
+
+```sh
+seeder add <magnet|url|.torrent> [--paused] [--dir P] [--files REGEX] [--peer ADDR]
+seeder ls   [--filter "seeds>5 & ratio<1"] [--sort size] [--json]
+seeder info <id>                             # files, peers, trackers, hashes
+seeder files <id> [--only REGEX]             # list / select which files to fetch
+seeder magnet <id> [--qr] [--copy]           # print / show QR / copy to clipboard
+seeder stats [<id>]                          # durable all-time down/up + ratio
+seeder pause|resume <id|all>
+seeder remove <id> [--with-data]             # --with-data also deletes the files
+seeder share <path> [--name N] [--tracker U] # make a torrent + seed it
+seeder daemon start|stop|status|restart
+seeder config get|set|list|edit
+```
+
+`<id>` accepts a numeric id, a full info-hash, or any **unambiguous prefix** of
+one (e.g. `seeder info c8d35c9e`).
+
+The `ls --filter` flag understands a small expression language over `name`,
+`state`, `size`, `progress`, `down`, `up`, `seeds`, `peers`, and `ratio`, using
+`> < >= <= = != ~` with `&` / `|` — e.g. `--filter "state=seeding & ratio<1"`.
 
 ## How it works
 
 `seeder` runs a small background **daemon** (`seederd`) that owns the torrent
 engine, DHT, peers, and disk. The CLI and TUI are thin clients that talk to it
-over a Unix domain socket (HTTP/JSON, `0600`, no open TCP port). The daemon
-**auto-starts on first command** — you never manage it directly, though you can:
+over a Unix domain socket (HTTP/JSON, mode `0600`, no open TCP port). The daemon
+**auto-starts on your first command** — you never manage it directly, though you
+can with `seeder daemon …`.
 
-```sh
-seeder daemon start|stop|status|restart
-```
+### Getting through your router (NAT)
 
-### NAT traversal
+Home connections usually aren't reachable from the outside, so `seeder` layers
+the standard fixes and tells you exactly where you stand (`seeder daemon status`
+or the TUI top bar):
 
-Home users usually aren't publicly reachable. `seeder` layers the standard
-mitigations and tells you where you stand (`seeder daemon status`, or the TUI
-top bar):
+- **UPnP-IGD** + **NAT-PMP/PCP** to open a port automatically (auto-renewed).
+- **STUN** to discover your public IP and detect **CGNAT / double-NAT** — the
+  case a port-forward can't fix.
+- **DHT + PEX + LSD** for trackerless peer discovery; the magnet is all you need.
+- A plain verdict: `✓ reachable`, `⚠ CGNAT`, or `? unknown`.
 
-- **UPnP-IGD** + **NAT-PMP/PCP** port mapping at startup (auto-renewed).
-- **STUN** public-IP discovery to detect **CGNAT / double-NAT** (the case that
-  can't be port-forwarded).
-- **DHT + PEX + LSD** for trackerless discovery — the magnet is all you need.
-- A reachability verdict: `✓ reachable`, `⚠ CGNAT`, or `? unknown`.
+### Relay mode (for the hard CGNAT case)
 
-For the hard case (both friends behind CGNAT), run a **relay** on any public
-host (see below). Live UDP hole-punching is scoped but deferred — see
-`docs/hard-nat-spike.md`.
-
-### Relay mode (optional, for the CGNAT case)
-
-The same binary on a public host (e.g. a cheap VPS or EC2) becomes an always-on
-store-and-forward seed. Because it has a public IP, both NAT'd friends reach it
-via outbound connections, and it **decouples their online times** (A uploads,
-goes offline; B downloads later).
+If both friends are behind CGNAT and can't reach each other directly, run the
+same binary on any cheap public host (a VPS, an EC2 box). With a public IP it
+becomes an always-on **store-and-forward seed** that both sides reach via
+outbound connections — and it **decouples your online times**: you upload and go
+offline, your friend downloads later.
 
 ```sh
 seeder relay config set announce_ip 52.x.x.x
 seeder relay config set egress_cap 500G     # cloud egress costs money — cap it
+seeder relay config set retention 7d        # auto-delete re-seeded data after a week
 seeder relay start
-seeder "magnet:?xt=urn:btih:…"               # relay joins the swarm and re-seeds
-seeder relay status
+seeder "magnet:?xt=urn:btih:…"              # the relay joins the swarm and re-seeds
 ```
 
-It disables UPnP (the cloud firewall is the gate), enforces the egress cap
-(halts seeding when reached), and honours an `allow` list so it isn't an open
-relay. Open the `listen_ports` range (TCP **and** UDP) in the security group.
+It disables UPnP (the cloud firewall is the gate), enforces the egress cap (halts
+seeding when hit), honours an `allow` list so it isn't an open relay, and expires
+re-seeded data per `retention`. Open the `listen_ports` range (TCP **and** UDP)
+in the security group.
 
-## Common commands
+## Configuration
+
+Settings live in `~/.seeder/config.toml` (or `$SEEDER_HOME/config.toml`). Read or
+change them without editing the file:
 
 ```sh
-seeder add <magnet|url|.torrent> [--paused] [--dir P] [--files REGEX] [--peer ADDR]
-seeder ls [--filter "seeds>5 & ratio<1"] [--sort size] [--json]
-seeder info <id>
-seeder files <id> [--only REGEX] [--priority IDX:skip|normal]
-seeder magnet <id> [--qr] [--copy]          # print / show QR / copy to clipboard
-seeder stats [<id>]                          # durable all-time down/up + ratio
-seeder pause|resume <id|all>
-seeder remove <id> [--with-data]
-seeder config get|set|list|edit
+seeder config list
+seeder config set download_dir ~/Media
+seeder config set limits.upload 2M          # throttle upload to 2 MiB/s
 ```
 
-`ls --filter` understands a small expression language over `name`, `state`,
-`size`, `progress`, `down`, `up`, `seeds`, `peers`, `ratio` with
-`> < >= <= = != ~` and `&` / `|`.
+Set `$SEEDER_LOG` (e.g. `SEEDER_LOG=seeder=debug`) for verbose diagnostics.
 
-## TUI
+## Built on librqbit
 
-Run `seeder` with no arguments. Home shows a sortable table with live progress
-bars, filter tabs/sidebar, and a top bar with global speeds, DHT nodes, NAT
-status, and all-time totals. `Enter` opens a detail inspector
-(Overview / Files / Peers / Trackers). Full mouse support: click tabs, rows,
-and column headers to sort; scroll wheel; `a` adds a magnet.
-
-Keys: `j/k` move · `Enter` details · `Esc` back · `a` add · `p` pause/resume ·
-`r` remove · `M` magnet · `s` sort · `Tab` filter · `q` quit.
-
-## Config
-
-Everything lives under `~/.seeder/` (override with `$SEEDER_HOME`):
-`config.toml`, `data/` (stats.db + session state), `logs/`, `run/`. Set
-`$SEEDER_LOG` (e.g. `seeder=debug`) for diagnostics.
-
-## Install
-
-```sh
-cargo install --path .      # from a checkout
-```
-
-Prebuilt macOS + Linux binaries are attached to GitHub releases.
+The BitTorrent engine is [`librqbit`](https://github.com/ikatson/rqbit) — `seeder`
+wraps it with its own IPC, TUI, NAT-traversal layer, durable stats, and relay
+role. If you're embedding BitTorrent in Rust, look at librqbit directly.
 
 ## License
 
-Apache-2.0
+[Apache-2.0](./LICENSE)
