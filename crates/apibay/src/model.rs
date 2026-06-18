@@ -53,6 +53,21 @@ pub struct Torrent {
     pub descr: Option<String>,
 }
 
+/// One file within a torrent, as returned by the file-list endpoint (`f.php`).
+///
+/// apibay wraps each field in a single-key object (`{"name":{"0":"a.iso"},
+/// "size":{"0":"123"}}`); this type unwraps that for you and parses `size`
+/// leniently.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct TorrentFile {
+    /// File path/name within the torrent.
+    #[serde(deserialize_with = "de::wrapped_string")]
+    pub name: String,
+    /// File size in bytes.
+    #[serde(deserialize_with = "de::wrapped_u64")]
+    pub size: u64,
+}
+
 /// Public tracker list embedded into magnet links, mirroring the set the apibay
 /// website's JavaScript uses.
 const TRACKERS: &[&str] = &[
@@ -161,6 +176,19 @@ mod tests {
         assert_eq!(t.size, 0); // wrong type → default
         assert_eq!(t.seeders, 0); // missing → default
         assert_eq!(t.name, "x"); // the good fields still parse
+    }
+
+    #[test]
+    fn parses_filelist_wrapper_shape() {
+        // f.php wraps each value in a single-key object.
+        let json = r#"[{"name":{"0":"a/b.iso"},"size":{"0":"123"}},
+                       {"name":{"0":"readme.txt"},"size":{"0":456}}]"#;
+        let files: Vec<TorrentFile> = serde_json::from_str(json).unwrap();
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].name, "a/b.iso");
+        assert_eq!(files[0].size, 123); // string "123" → 123
+        assert_eq!(files[1].name, "readme.txt");
+        assert_eq!(files[1].size, 456); // number 456 → 456
     }
 
     #[test]

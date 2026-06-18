@@ -1,10 +1,14 @@
 //! Async, fault-tolerant Rust client for the **apibay** JSON API — the backend
 //! that powers [thepiratebay.org](https://thepiratebay.org) and its many mirrors.
 //!
-//! apibay is a tiny, unauthenticated API with two endpoints: `q.php` (search)
-//! and `t.php` (details). It is also *inconsistent*: `q.php` returns every field
-//! as a JSON string, while `t.php` returns numbers as numbers; fields come and
-//! go between deployments, and values may be `null`. This crate absorbs that
+//! apibay is a tiny, unauthenticated API. This crate covers its full surface —
+//! the same endpoints the website uses: search ([`Client::search`] / `q.php`),
+//! details ([`Client::details`] / `t.php`), the file list ([`Client::files`] /
+//! `f.php`), the precompiled top-100 lists ([`Client::top100`]), and the
+//! pagination count ([`Client::count`]). It is also *inconsistent*: `q.php`
+//! returns every field as a JSON string while `t.php` returns numbers as
+//! numbers, `f.php` wraps each value in a `{"0": …}` object, fields come and go
+//! between deployments, and values may be `null`. This crate absorbs that
 //! variance with **lenient deserialization** — a missing or wrongly-typed field
 //! degrades to a default instead of panicking or failing the whole response.
 //! Only a transport failure, or a body that isn't valid JSON *at all*, surfaces
@@ -36,4 +40,4 @@ mod model;
 pub use category::category_label;
 pub use client::{Client, DEFAULT_BASE_URL};
 pub use error::{Error, Result};
-pub use model::Torrent;
+pub use model::{Torrent, TorrentFile};
