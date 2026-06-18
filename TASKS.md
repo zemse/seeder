@@ -45,7 +45,9 @@ is verifiably done (built/tested/observed). See PLAN.md for full detail.
 - [x] `relay start/stop/status` toggling the daemon relay role
 - [x] `relay config get/set/list/edit` → `[relay]`
 - [x] On enable: bind public + advertise announce_ip, disable UPnP + idle-shutdown
-- [ ] Apply retention + egress_cap + allow list
+- [x] Apply retention + egress_cap + allow list (egress cap halts seeding;
+      allow-list 403s disallowed adds; `relay.retention` expires re-seeded data
+      via the sampler — `enforce_retention` + `torrents_completed_before`)
 
 ## M6 — Hard-NAT (stretch) — spike done, impl deferred
 - [ ] Spike BEP 55 holepunch on librqbit-utp
@@ -61,3 +63,27 @@ is verifiably done (built/tested/observed). See PLAN.md for full detail.
 - [x] `ls --filter` stig-style expression language
 - [x] Packaging: prebuilt macOS + Linux binaries; whitelist files for crates.io
 - [x] README quickstart
+- [x] TUI open/reveal: `o` opens the data in the desktop app, `f` reveals it in
+      Finder/file manager (`data_path` on `TorrentSummary`; `src/open.rs`)
+- [x] TUI row hover highlight (crossterm any-motion → `App::hovered`)
+
+## Backlog — TUI / CLI polish
+- [x] Surface live **seeding activity** prominently — always-visible `↑ rate`
+      per row + an 8-sample upload sparkline + a Ratio column (sortable), and
+      share ratio in the detail Overview. Informed by `docs/gui-research.md`.
+- [x] `info`/`remove`/`magnet` accept short info-hash prefixes like `add`
+      (`Engine::resolve_id`: numeric id, full 40-hex, or unambiguous hex prefix)
+- [x] Per-file open/reveal from the Detail → Files tab (`j/k` select a file,
+      `o`/`f` act on it; whole-torrent otherwise)
+- [ ] In-TUI peek inside an archive (`.zip`/`.tar`) without extracting — list the
+      central directory. Needs a `zip` dep; for now `o` defers to the OS opener
+      (Finder/Archive Utility shows contents safely). DEFERRED — pending the
+      dependency decision (see below).
+
+## Upstream — librqbit
+- [ ] `ManagedTorrent` exposes no public accessor for a torrent's resolved
+      output folder (`shared().options.output_folder` is `pub(crate)`). We
+      reconstruct on-disk paths from the session download dir, which is wrong
+      when a per-torrent `output_folder` override was used at add time. Ask
+      upstream to add `ManagedTorrent::output_folder()` (or a per-file absolute
+      path). Low effort, broadly useful. Flag per contribution policy.
