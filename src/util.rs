@@ -40,6 +40,26 @@ pub fn progress_bar(fraction: f64, width: usize) -> String {
     s
 }
 
+/// Render a sequence of values as a unicode block sparkline (oldest → newest).
+/// Empty input yields an empty string; a single non-zero peak still shows. The
+/// scale is relative to the window's own max, so a flat line of any height
+/// renders as the lowest visible block.
+pub fn sparkline(values: &[u64]) -> String {
+    const TICKS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+    let max = values.iter().copied().max().unwrap_or(0);
+    if max == 0 {
+        // No activity in the window: show flat baseline dots, not blank.
+        return "▁".repeat(values.len());
+    }
+    values
+        .iter()
+        .map(|&v| {
+            let idx = ((v as f64 / max as f64) * (TICKS.len() - 1) as f64).round() as usize;
+            TICKS[idx.min(TICKS.len() - 1)]
+        })
+        .collect()
+}
+
 /// Humanize a duration in seconds as `1h2m`, `14m`, `45s`, or `∞`.
 pub fn human_eta(secs: Option<u64>) -> String {
     match secs {
@@ -145,6 +165,16 @@ mod tests {
         assert_eq!(progress_bar(0.0, 4), "░░░░");
         assert_eq!(progress_bar(1.0, 4), "████");
         assert_eq!(progress_bar(0.5, 4), "██░░");
+    }
+
+    #[test]
+    fn sparkline_scales_and_handles_edges() {
+        assert_eq!(sparkline(&[]), "");
+        assert_eq!(sparkline(&[0, 0, 0]), "▁▁▁"); // idle → flat baseline
+        assert_eq!(sparkline(&[0, 100]), "▁█"); // min → max
+        let s = sparkline(&[0, 2, 4, 8]);
+        assert_eq!(s.chars().count(), 4);
+        assert!(s.starts_with('▁') && s.ends_with('█')); // min baseline → peak
     }
 
     #[test]

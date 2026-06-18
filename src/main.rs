@@ -14,6 +14,7 @@ mod filter;
 mod logging;
 mod nat;
 mod notify;
+mod open;
 mod paths;
 mod protocol;
 mod stats_store;

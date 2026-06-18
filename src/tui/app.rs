@@ -6,6 +6,7 @@
 //! the [`crate::client::DaemonClient`] and feeds fresh data back in. Keeping IO
 //! out of `App` makes the reducer testable.
 
+use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
 
 use ratatui::widgets::TableState;
@@ -68,6 +69,7 @@ pub enum SortKey {
     Progress,
     Down,
     Up,
+    Ratio,
 }
 
 impl SortKey {
@@ -77,8 +79,19 @@ impl SortKey {
             SortKey::Size => SortKey::Progress,
             SortKey::Progress => SortKey::Down,
             SortKey::Down => SortKey::Up,
-            SortKey::Up => SortKey::Name,
+            SortKey::Up => SortKey::Ratio,
+            SortKey::Ratio => SortKey::Name,
         }
+    }
+}
+
+/// Share ratio = bytes uploaded / bytes we hold. `0` denominator → 0 for a
+/// stable sort ordering (the UI renders that case as `∞`).
+pub fn share_ratio(t: &TorrentSummary) -> f64 {
+    if t.downloaded_bytes == 0 {
+        0.0
+    } else {
+        t.uploaded_bytes as f64 / t.downloaded_bytes as f64
     }
 }
 
@@ -123,10 +136,18 @@ pub enum Action {
     Quit,
     Pause(String),
     Resume(String),
-    Remove { id: String, with_data: bool },
+    Remove {
+        id: String,
+        with_data: bool,
+    },
     Add(String),
     OpenDetail(String),
     CopyMagnet(String),
+    /// Open the torrent's data in the desktop environment (file → its app,
+    /// folder → file manager).
+    OpenPath(String),
+    /// Reveal the torrent's data in the file manager.
+    RevealPath(String),
 }
 
 /// Clickable regions captured at render time for hit-testing on mouse down.
@@ -154,12 +175,24 @@ pub struct App {
     pub table: TableState,
     pub detail_tab: DetailTab,
     pub detail: Option<TorrentInfo>,
+    /// Selected row in the Detail → Files tab (for per-file open/reveal).
+    pub detail_file: usize,
     /// `Some(buffer)` while the add-magnet popup is open.
     pub popup: Option<String>,
     pub status: Option<(String, Instant)>,
     pub should_quit: bool,
     pub hot: HotZones,
+    /// Display-row index (into `filtered_indices`) the mouse is hovering over on
+    /// the Home table, for hover highlighting. `None` when off the table.
+    pub hovered: Option<usize>,
+    /// Recent upload-rate samples per torrent id (oldest → newest), for the
+    /// per-row seeding sparkline. One sample is pushed each poll tick.
+    pub up_history: HashMap<usize, VecDeque<u64>>,
 }
+
+/// How many upload-rate samples to retain per torrent for the sparkline
+/// (one per ~1s poll → an 8-second activity window).
+const SPARK_LEN: usize = 8;
 
 impl App {
     pub fn new() -> Self {
@@ -176,20 +209,44 @@ impl App {
             table,
             detail_tab: DetailTab::Overview,
             detail: None,
+            detail_file: 0,
             popup: None,
             status: None,
             should_quit: false,
             hot: HotZones::default(),
+            hovered: None,
+            up_history: HashMap::new(),
         }
     }
 
-    /// Replace the torrent list (from a poll), keeping the selection in range.
+    /// Replace the torrent list (from a poll), keeping the selection in range
+    /// and recording one upload-rate sample per torrent for the sparkline.
     pub fn set_torrents(&mut self, torrents: Vec<TorrentSummary>) {
+        for t in &torrents {
+            let ring = self.up_history.entry(t.id).or_default();
+            ring.push_back(t.up_bps);
+            while ring.len() > SPARK_LEN {
+                ring.pop_front();
+            }
+        }
+        // Drop history for torrents that are gone.
+        let live: std::collections::HashSet<usize> = torrents.iter().map(|t| t.id).collect();
+        self.up_history.retain(|id, _| live.contains(id));
+
         self.torrents = torrents;
         let n = self.filtered_indices().len();
         let sel = self.table.selected().unwrap_or(0);
         self.table
             .select(Some(if n == 0 { 0 } else { sel.min(n - 1) }));
+    }
+
+    /// Recent upload-rate samples for a torrent (oldest → newest), for its
+    /// sparkline. Empty if we have no history yet.
+    pub fn up_samples(&self, id: usize) -> Vec<u64> {
+        self.up_history
+            .get(&id)
+            .map(|r| r.iter().copied().collect())
+            .unwrap_or_default()
     }
 
     pub fn set_status(&mut self, msg: impl Into<String>) {
@@ -216,6 +273,9 @@ impl App {
                     .unwrap_or(std::cmp::Ordering::Equal),
                 SortKey::Down => ta.down_bps.cmp(&tb.down_bps),
                 SortKey::Up => ta.up_bps.cmp(&tb.up_bps),
+                SortKey::Ratio => share_ratio(ta)
+                    .partial_cmp(&share_ratio(tb))
+                    .unwrap_or(std::cmp::Ordering::Equal),
             };
             // Stable secondary sort by name to keep order deterministic.
             let ord = ord.then_with(|| ta.name.cmp(&tb.name));
@@ -237,6 +297,13 @@ impl App {
 
     fn selected_id(&self) -> Option<String> {
         self.selected().map(|t| t.id.to_string())
+    }
+
+    /// On-disk path of the selected torrent's data, if metadata has resolved.
+    fn selected_data_path(&self) -> Option<String> {
+        self.selected()
+            .map(|t| t.data_path.clone())
+            .filter(|p| !p.is_empty())
     }
 
     fn move_selection(&mut self, delta: isize) {
@@ -339,6 +406,18 @@ impl App {
                     return Action::CopyMagnet(id);
                 }
             }
+            KeyCode::Char('o') => {
+                if let Some(path) = self.selected_data_path() {
+                    return Action::OpenPath(path);
+                }
+                self.set_status("no data on disk yet");
+            }
+            KeyCode::Char('f') => {
+                if let Some(path) = self.selected_data_path() {
+                    return Action::RevealPath(path);
+                }
+                self.set_status("no data on disk yet");
+            }
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 return Action::Quit
             }
@@ -355,6 +434,12 @@ impl App {
             }
             KeyCode::Char('q') => return Action::Quit,
             KeyCode::Tab | KeyCode::Char('l') => self.detail_tab = self.detail_tab.next(),
+            KeyCode::Char('j') | KeyCode::Down if self.detail_tab == DetailTab::Files => {
+                self.move_detail_file(1)
+            }
+            KeyCode::Char('k') | KeyCode::Up if self.detail_tab == DetailTab::Files => {
+                self.move_detail_file(-1)
+            }
             KeyCode::Char('p') => {
                 if let Some(d) = &self.detail {
                     let id = d.summary.id.to_string();
@@ -370,9 +455,46 @@ impl App {
                     return Action::CopyMagnet(d.summary.id.to_string());
                 }
             }
+            KeyCode::Char('o') => {
+                if let Some(path) = self.detail_target_path() {
+                    return Action::OpenPath(path);
+                }
+                self.set_status("no data on disk yet");
+            }
+            KeyCode::Char('f') => {
+                if let Some(path) = self.detail_target_path() {
+                    return Action::RevealPath(path);
+                }
+                self.set_status("no data on disk yet");
+            }
             _ => {}
         }
         Action::None
+    }
+
+    fn move_detail_file(&mut self, delta: isize) {
+        let n = self.detail.as_ref().map(|d| d.files.len()).unwrap_or(0);
+        if n == 0 {
+            return;
+        }
+        let cur = self.detail_file as isize;
+        self.detail_file = (cur + delta).clamp(0, n as isize - 1) as usize;
+    }
+
+    /// What `o`/`f` act on in the Detail view: the selected file when the Files
+    /// tab is open (and the torrent has multiple files), otherwise the whole
+    /// torrent's data path.
+    fn detail_target_path(&self) -> Option<String> {
+        let d = self.detail.as_ref()?;
+        let base = (!d.summary.data_path.is_empty()).then(|| d.summary.data_path.clone())?;
+        if self.detail_tab == DetailTab::Files && d.files.len() > 1 {
+            // `base` is the torrent's folder; join the selected file's relative
+            // path. (Single-file torrents already point `base` at the file.)
+            let rel = d.files.get(self.detail_file).map(|f| f.path.as_str())?;
+            Some(format!("{}/{}", base.trim_end_matches('/'), rel))
+        } else {
+            Some(base)
+        }
     }
 
     fn cycle_filter(&mut self) {
@@ -408,7 +530,27 @@ impl App {
                 Action::None
             }
             MouseEventKind::Down(MouseButton::Left) => self.on_click(pos),
+            MouseEventKind::Moved => {
+                self.update_hover(pos);
+                Action::None
+            }
             _ => Action::None,
+        }
+    }
+
+    /// Track which Home table row the pointer is over, for hover highlighting.
+    fn update_hover(&mut self, pos: Position) {
+        self.hovered = None;
+        if self.view != View::Home {
+            return;
+        }
+        if let Some(area) = self.hot.table_area {
+            if area.contains(pos) && pos.y >= self.hot.table_rows_y0 {
+                let row = (pos.y - self.hot.table_rows_y0) as usize;
+                if row < self.filtered_indices().len() {
+                    self.hovered = Some(row);
+                }
+            }
         }
     }
 
@@ -482,6 +624,7 @@ mod tests {
             fetched_bytes: 0,
             uploaded_bytes: 0,
             error: None,
+            data_path: format!("/tmp/seeder/{name}"),
         }
     }
 
@@ -598,5 +741,90 @@ mod tests {
     fn quit_key() {
         let mut app = sample_app();
         assert_eq!(app.on_key(key(KeyCode::Char('q'))), Action::Quit);
+    }
+
+    #[test]
+    fn open_and_reveal_keys_emit_path_of_selected() {
+        let mut app = sample_app();
+        app.sort = SortKey::Name; // alpha, bravo, charlie
+        app.table.select(Some(0)); // alpha
+        assert_eq!(
+            app.on_key(key(KeyCode::Char('o'))),
+            Action::OpenPath("/tmp/seeder/alpha".into())
+        );
+        assert_eq!(
+            app.on_key(key(KeyCode::Char('f'))),
+            Action::RevealPath("/tmp/seeder/alpha".into())
+        );
+    }
+
+    #[test]
+    fn open_key_noops_without_data_path() {
+        let mut app = sample_app();
+        // Clear the path: nothing on disk yet (metadata unresolved).
+        for t in &mut app.torrents {
+            t.data_path.clear();
+        }
+        assert_eq!(app.on_key(key(KeyCode::Char('o'))), Action::None);
+        assert!(app.status.is_some()); // surfaced a hint instead
+    }
+
+    #[test]
+    fn detail_files_tab_targets_selected_file() {
+        use crate::protocol::{FileEntry, TorrentInfo};
+        let mut s = summary(0, "multi", TorrentState::Seeding, 1.0);
+        s.data_path = "/dl/multi".into(); // multi-file → folder
+        let mut app = sample_app();
+        app.detail = Some(TorrentInfo {
+            summary: s,
+            magnet: "magnet:x".into(),
+            files: vec![
+                FileEntry {
+                    index: 0,
+                    path: "a.txt".into(),
+                    size_bytes: 1,
+                    downloaded_bytes: 1,
+                },
+                FileEntry {
+                    index: 1,
+                    path: "sub/b.txt".into(),
+                    size_bytes: 1,
+                    downloaded_bytes: 1,
+                },
+            ],
+        });
+        app.view = View::Detail;
+        app.detail_tab = DetailTab::Files;
+
+        app.on_key(key(KeyCode::Char('j'))); // select second file
+        assert_eq!(app.detail_file, 1);
+        assert_eq!(
+            app.on_key(key(KeyCode::Char('o'))),
+            Action::OpenPath("/dl/multi/sub/b.txt".into())
+        );
+
+        // Outside the Files tab, o/f act on the whole torrent.
+        app.detail_tab = DetailTab::Overview;
+        assert_eq!(
+            app.on_key(key(KeyCode::Char('f'))),
+            Action::RevealPath("/dl/multi".into())
+        );
+    }
+
+    #[test]
+    fn mouse_move_sets_hovered_row() {
+        let mut app = sample_app();
+        app.hot.table_area = Some(ratatui::layout::Rect::new(0, 2, 40, 10));
+        app.hot.table_rows_y0 = 3; // first data row
+        let moved = |row: u16| MouseEvent {
+            kind: MouseEventKind::Moved,
+            column: 5,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        app.on_mouse(moved(4)); // second data row → display index 1
+        assert_eq!(app.hovered, Some(1));
+        app.on_mouse(moved(0)); // above the table → cleared
+        assert_eq!(app.hovered, None);
     }
 }
