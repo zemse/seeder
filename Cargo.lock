@@ -3189,6 +3189,7 @@ name = "seeder"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "apibay",
  "axum",
  "bytes",
  "clap",
@@ -3206,6 +3207,7 @@ dependencies = [
  "librqbit-core",
  "qrcode",
  "ratatui",
+ "reqwest",
  "rusqlite",
  "rustix",
  "serde",
@@ -3219,6 +3221,8 @@ dependencies = [
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
+ "x1337",
+ "yts",
 ]
 
 [[package]]

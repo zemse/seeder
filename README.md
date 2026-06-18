@@ -88,6 +88,8 @@ Run `seeder` with no arguments for a full-screen, mouse-and-keyboard interface:
   with live counts.
 - A top bar with global up/down speed, DHT health, and your **NAT reachability**.
 - `Enter` opens a **detail inspector** (Overview / Files / Peers / Trackers).
+- Press **`/` to search across torrent indexers** (The Pirate Bay, YTS, 1337x)
+  in one go — pick a result and `Enter` adds it straight to your downloads.
 - Full mouse: click tabs, rows, and column headers to sort; scroll to navigate;
   hover to highlight.
 
@@ -96,12 +98,14 @@ Run `seeder` with no arguments for a full-screen, mouse-and-keyboard interface:
 | `j` `k` / ↑ ↓ | move | | `o` | **open** the file/folder |
 | `Enter` | details | | `f` | reveal in file manager |
 | `a` | add a magnet | | `M` | copy magnet link |
-| `p` | pause / resume | | `s` | cycle sort column |
-| `r` | remove | | `Tab` | next filter |
-| `q` | quit | | `Esc` | back |
+| `/` | **search indexers** | | `s` | cycle sort column |
+| `p` | pause / resume | | `Tab` | next filter |
+| `r` | remove | | `q` | quit |
 
 In the detail **Files** tab, `j`/`k` pick a file and `o`/`f` open or reveal just
-that one.
+that one. In **search** (`/`), type a query, `↓` into the results, and `Enter`
+adds the highlighted one (sources that are down — e.g. a Cloudflare-gated 1337x —
+just show as `blocked`/`unreachable` and don't sink the search).
 
 ## Where are my files?
 

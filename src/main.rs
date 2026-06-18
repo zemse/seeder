@@ -17,6 +17,7 @@ mod notify;
 mod open;
 mod paths;
 mod protocol;
+mod search;
 mod stats_store;
 mod tui;
 mod util;

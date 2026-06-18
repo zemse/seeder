@@ -19,6 +19,30 @@ use crate::protocol::{GlobalStats, TorrentInfo, TorrentState, TorrentSummary};
 pub enum View {
     Home,
     Detail,
+    Search,
+}
+
+/// Where keystrokes go within the Search view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SearchFocus {
+    /// Editing the query line.
+    #[default]
+    Input,
+    /// Navigating the results list.
+    Results,
+}
+
+/// State for the multi-source search view.
+#[derive(Default)]
+pub struct SearchState {
+    pub query: String,
+    pub focus: SearchFocus,
+    pub hits: Vec<crate::search::Hit>,
+    pub table: TableState,
+    /// A one-line summary (`"searching…"`, `"24 results  (TPB: 24, YTS: blocked)"`).
+    pub status: String,
+    /// True while a search is in flight.
+    pub busy: bool,
 }
 
 /// Status filter (tabs + sidebar).
@@ -148,6 +172,10 @@ pub enum Action {
     OpenPath(String),
     /// Reveal the torrent's data in the file manager.
     RevealPath(String),
+    /// Run a multi-source search for the given query.
+    Search(String),
+    /// Add the search result at this index (resolving its magnet first).
+    AddSearchHit(usize),
 }
 
 /// Clickable regions captured at render time for hit-testing on mouse down.
@@ -188,6 +216,8 @@ pub struct App {
     /// Recent upload-rate samples per torrent id (oldest → newest), for the
     /// per-row seeding sparkline. One sample is pushed each poll tick.
     pub up_history: HashMap<usize, VecDeque<u64>>,
+    /// Multi-source search view state.
+    pub search: SearchState,
 }
 
 /// How many upload-rate samples to retain per torrent for the sparkline
@@ -216,6 +246,7 @@ impl App {
             hot: HotZones::default(),
             hovered: None,
             up_history: HashMap::new(),
+            search: SearchState::default(),
         }
     }
 
@@ -323,6 +354,24 @@ impl Default for App {
     }
 }
 
+/// Condense a source error into a short status word for the results header.
+fn short_error(e: &str) -> String {
+    let lower = e.to_lowercase();
+    if lower.contains("cloudflare") {
+        "blocked".into()
+    } else if lower.contains("dns")
+        || lower.contains("resolve")
+        || lower.contains("connect")
+        || lower.contains("sending request")
+    {
+        "unreachable".into()
+    } else if lower.contains("timed out") || lower.contains("timeout") {
+        "timeout".into()
+    } else {
+        "error".into()
+    }
+}
+
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Position;
 
@@ -352,6 +401,7 @@ impl App {
         match self.view {
             View::Home => self.on_key_home(key),
             View::Detail => self.on_key_detail(key),
+            View::Search => self.on_key_search(key),
         }
     }
 
@@ -359,6 +409,10 @@ impl App {
         match key.code {
             KeyCode::Char('q') => return Action::Quit,
             KeyCode::Char('a') => self.popup = Some(String::new()),
+            KeyCode::Char('/') => {
+                self.view = View::Search;
+                self.search.focus = SearchFocus::Input;
+            }
             KeyCode::Char('j') | KeyCode::Down => self.move_selection(1),
             KeyCode::Char('k') | KeyCode::Up => self.move_selection(-1),
             KeyCode::Char('g') => self.table.select(Some(0)),
@@ -512,6 +566,88 @@ impl App {
             Some(t) => Action::Pause(t.id.to_string()),
             None => Action::None,
         }
+    }
+
+    fn on_key_search(&mut self, key: KeyEvent) -> Action {
+        match self.search.focus {
+            SearchFocus::Input => match key.code {
+                KeyCode::Esc => self.view = View::Home,
+                KeyCode::Enter => {
+                    let q = self.search.query.trim().to_string();
+                    if !q.is_empty() {
+                        self.search.busy = true;
+                        self.search.status = format!("searching “{q}” …");
+                        return Action::Search(q);
+                    }
+                }
+                KeyCode::Backspace => {
+                    self.search.query.pop();
+                }
+                KeyCode::Down | KeyCode::Tab if !self.search.hits.is_empty() => {
+                    self.search.focus = SearchFocus::Results;
+                    self.search.table.select(Some(0));
+                }
+                KeyCode::Char(c) => self.search.query.push(c),
+                _ => {}
+            },
+            SearchFocus::Results => match key.code {
+                KeyCode::Esc => self.search.focus = SearchFocus::Input,
+                KeyCode::Char('q') => return Action::Quit,
+                KeyCode::Char('/') => self.search.focus = SearchFocus::Input,
+                KeyCode::Char('j') | KeyCode::Down => self.move_search(1),
+                KeyCode::Char('k') | KeyCode::Up => {
+                    if self.search.table.selected() == Some(0) {
+                        self.search.focus = SearchFocus::Input;
+                    } else {
+                        self.move_search(-1);
+                    }
+                }
+                KeyCode::Enter => {
+                    if let Some(i) = self.search.table.selected() {
+                        if i < self.search.hits.len() {
+                            return Action::AddSearchHit(i);
+                        }
+                    }
+                }
+                _ => {}
+            },
+        }
+        Action::None
+    }
+
+    fn move_search(&mut self, delta: isize) {
+        let n = self.search.hits.len();
+        if n == 0 {
+            return;
+        }
+        let cur = self.search.table.selected().unwrap_or(0) as isize;
+        let next = (cur + delta).clamp(0, n as isize - 1);
+        self.search.table.select(Some(next as usize));
+    }
+
+    /// Fold per-source search outcomes into the flat, seeders-sorted result
+    /// list plus a one-line status summarising counts and any source errors.
+    pub fn set_search_results(&mut self, outcomes: Vec<crate::search::Outcome>) {
+        let mut hits = Vec::new();
+        let mut notes = Vec::new();
+        for o in outcomes {
+            let label = o.source.label();
+            match &o.error {
+                Some(e) => notes.push(format!("{label}: {}", short_error(e))),
+                None => notes.push(format!("{label}: {}", o.hits.len())),
+            }
+            hits.extend(o.hits);
+        }
+        hits.sort_by_key(|h| std::cmp::Reverse(h.seeders)); // most seeders first
+        self.search.busy = false;
+        self.search.status = format!("{} results  ({})", hits.len(), notes.join(", "));
+        self.search.focus = if hits.is_empty() {
+            SearchFocus::Input
+        } else {
+            SearchFocus::Results
+        };
+        self.search.table.select((!hits.is_empty()).then_some(0));
+        self.search.hits = hits;
     }
 
     /// Handle a mouse event using the hot zones captured at the last render.
@@ -741,6 +877,57 @@ mod tests {
     fn quit_key() {
         let mut app = sample_app();
         assert_eq!(app.on_key(key(KeyCode::Char('q'))), Action::Quit);
+    }
+
+    #[test]
+    fn search_flow_folds_and_sorts_results() {
+        use crate::search::{Hit, Magnet, Outcome, Source};
+        let mut app = App::new();
+
+        // `/` opens search; type a query; Enter dispatches a Search action.
+        app.on_key(key(KeyCode::Char('/')));
+        assert_eq!(app.view, View::Search);
+        for c in "linux".chars() {
+            app.on_key(key(KeyCode::Char(c)));
+        }
+        assert_eq!(
+            app.on_key(key(KeyCode::Enter)),
+            Action::Search("linux".into())
+        );
+
+        // Fold results from two sources (one errored).
+        let hit = |src, seeders| Hit {
+            source: src,
+            name: "x".into(),
+            seeders,
+            leechers: 0,
+            size: "1 GiB".into(),
+            magnet: Magnet::Ready("magnet:?x".into()),
+        };
+        app.set_search_results(vec![
+            Outcome {
+                source: Source::Apibay,
+                hits: vec![hit(Source::Apibay, 5), hit(Source::Apibay, 50)],
+                error: None,
+            },
+            Outcome {
+                source: Source::Yts,
+                hits: vec![],
+                error: Some("error sending request for url".into()),
+            },
+        ]);
+        assert_eq!(app.search.hits.len(), 2);
+        assert_eq!(app.search.hits[0].seeders, 50); // sorted desc
+        assert_eq!(app.search.focus, SearchFocus::Results);
+        assert!(app.search.status.contains("2 results"));
+        assert!(app.search.status.contains("YTS: unreachable")); // DNS-style → unreachable
+
+        // Enter on a result adds it; Esc walks back to Home.
+        assert_eq!(app.on_key(key(KeyCode::Enter)), Action::AddSearchHit(0));
+        app.on_key(key(KeyCode::Esc));
+        assert_eq!(app.search.focus, SearchFocus::Input);
+        app.on_key(key(KeyCode::Esc));
+        assert_eq!(app.view, View::Home);
     }
 
     #[test]

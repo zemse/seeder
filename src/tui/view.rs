@@ -23,10 +23,100 @@ pub fn render(f: &mut Frame, app: &mut App) {
     match app.view {
         View::Home => render_home(f, app),
         View::Detail => render_detail(f, app),
+        View::Search => render_search(f, app),
     }
 
     if app.popup.is_some() {
         render_add_popup(f, app);
+    }
+}
+
+fn render_search(f: &mut Frame, app: &mut App) {
+    use crate::tui::app::SearchFocus;
+    let rows = Layout::vertical([
+        Constraint::Length(1), // title
+        Constraint::Length(1), // query input
+        Constraint::Length(1), // status
+        Constraint::Min(0),    // results
+        Constraint::Length(1), // keybar
+    ])
+    .split(f.area());
+
+    f.render_widget(
+        Paragraph::new(Span::styled(
+            " Search — TPB · YTS · 1337x ",
+            Style::new().fg(Color::Black).bg(Color::Cyan).bold(),
+        )),
+        rows[0],
+    );
+
+    // Query line — show a cursor caret only while the input is focused.
+    let input_focused = app.search.focus == SearchFocus::Input;
+    let caret = if input_focused { "▏" } else { "" };
+    let prompt = Line::from(vec![
+        Span::styled("  search: ", Style::new().fg(Color::Gray)),
+        Span::raw(format!("{}{caret}", app.search.query)),
+    ]);
+    f.render_widget(Paragraph::new(prompt), rows[1]);
+
+    let status = if app.search.busy {
+        Span::styled(
+            format!("  {}", app.search.status),
+            Style::new().fg(Color::Yellow),
+        )
+    } else {
+        Span::styled(
+            format!("  {}", app.search.status),
+            Style::new().fg(Color::DarkGray),
+        )
+    };
+    f.render_widget(Paragraph::new(status), rows[2]);
+
+    // Results table.
+    let result_rows: Vec<Row> = app
+        .search
+        .hits
+        .iter()
+        .map(|h| {
+            Row::new(vec![
+                Cell::from(h.source.label()).style(Style::new().fg(source_color(h.source))),
+                Cell::from(h.name.clone()),
+                Cell::from(format!("↑{}", h.seeders)).style(Style::new().fg(Color::Magenta)),
+                Cell::from(format!("↓{}", h.leechers)).style(Style::new().fg(Color::DarkGray)),
+                Cell::from(h.size.clone()),
+            ])
+        })
+        .collect();
+    let widths = [
+        Constraint::Length(6),
+        Constraint::Min(20),
+        Constraint::Length(8),
+        Constraint::Length(8),
+        Constraint::Length(11),
+    ];
+    let table = Table::new(result_rows, widths)
+        .header(Row::new(["Src", "Name", "Seeds", "Leech", "Size"]).style(Style::new().bold()))
+        .row_highlight_style(
+            Style::new()
+                .bg(Color::DarkGray)
+                .add_modifier(Modifier::BOLD),
+        )
+        .highlight_symbol("▸ ");
+    f.render_stateful_widget(table, rows[3], &mut app.search.table);
+
+    let keys = if input_focused {
+        " type a query  Enter search  ↓ results  Esc back "
+    } else {
+        " j/k move  Enter add  / edit query  Esc back  q quit "
+    };
+    render_keybar(f, rows[4], keys);
+}
+
+fn source_color(s: crate::search::Source) -> Color {
+    match s {
+        crate::search::Source::Apibay => Color::Cyan,
+        crate::search::Source::Yts => Color::Green,
+        crate::search::Source::X1337 => Color::Yellow,
     }
 }
 
@@ -486,7 +576,7 @@ fn render_keybar(f: &mut Frame, area: Rect, keys: &str) {
 }
 
 const HOME_KEYS: &str =
-    " a add  p pause  r remove  M magnet  o open  f reveal  s sort  Tab filter  Enter details  q quit ";
+    " a add  / search  p pause  r remove  M magnet  o open  f reveal  s sort  Tab filter  Enter details  q quit ";
 const DETAIL_KEYS: &str =
     " Tab switch tab  j/k file  p pause/resume  M magnet  o open  f reveal  Esc back  q quit ";
 

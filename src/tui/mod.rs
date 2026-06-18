@@ -60,6 +60,10 @@ async fn event_loop(terminal: &mut Term, client: &DaemonClient, paths: &Paths) -
         }
     });
 
+    // Multi-source search results flow back in over this channel (the search
+    // itself runs on a spawned task so it never blocks the UI).
+    let (search_tx, mut search_rx) = mpsc::unbounded_channel::<Vec<crate::search::Outcome>>();
+
     let mut input = EventStream::new();
     let mut ticker = tokio::time::interval(Duration::from_millis(1000));
 
@@ -74,7 +78,7 @@ async fn event_loop(terminal: &mut Term, client: &DaemonClient, paths: &Paths) -
                 match maybe_event {
                     Some(Ok(event)) => {
                         let action = handle_event(&mut app, event);
-                        exec_action(&mut app, client, action).await;
+                        exec_action(&mut app, client, &search_tx, action).await;
                     }
                     Some(Err(_)) | None => break,
                 }
@@ -84,6 +88,9 @@ async fn event_loop(terminal: &mut Term, client: &DaemonClient, paths: &Paths) -
             }
             Some(gs) = stats_rx.recv() => {
                 app.global = gs;
+            }
+            Some(outcomes) = search_rx.recv() => {
+                app.set_search_results(outcomes);
             }
         }
     }
@@ -103,11 +110,51 @@ fn handle_event(app: &mut App, event: Event) -> Action {
 }
 
 /// Perform a daemon-touching action and reflect the result in the UI.
-async fn exec_action(app: &mut App, client: &DaemonClient, action: Action) {
+async fn exec_action(
+    app: &mut App,
+    client: &DaemonClient,
+    search_tx: &mpsc::UnboundedSender<Vec<crate::search::Outcome>>,
+    action: Action,
+) {
     let outcome: Result<Option<String>> = match action {
         Action::None => return,
         Action::Quit => {
             app.should_quit = true;
+            return;
+        }
+        // Kick off a multi-source search on a background task; results arrive
+        // over `search_rx` and update the view then.
+        Action::Search(query) => {
+            let tx = search_tx.clone();
+            tokio::spawn(async move {
+                let _ = tx.send(crate::search::search_all(&query).await);
+            });
+            return;
+        }
+        // Resolve the chosen result's magnet (fetching the 1337x detail page if
+        // needed) and add it to the daemon.
+        Action::AddSearchHit(i) => {
+            let Some(hit) = app.search.hits.get(i).cloned() else {
+                return;
+            };
+            app.set_status(format!("resolving “{}” …", hit.name));
+            match crate::search::resolve_magnet(&hit.magnet).await {
+                Ok(magnet) => match client
+                    .add(&crate::protocol::AddRequest {
+                        source: magnet,
+                        paused: false,
+                        output_dir: None,
+                        only_files_regex: None,
+                        peers: Vec::new(),
+                    })
+                    .await
+                {
+                    Ok(_) => app.set_status(format!("added: {}", hit.name)),
+                    Err(e) => app.set_status(format!("add failed: {e:#}")),
+                },
+                Err(e) => app.set_status(format!("couldn't get magnet: {e:#}")),
+            }
+            refresh(app, client).await;
             return;
         }
         // Local OS actions (the daemon shares this host): no daemon round-trip

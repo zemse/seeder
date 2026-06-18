@@ -105,7 +105,13 @@ impl Client {
 
     /// Fetch the magnet link for a search result by visiting its detail page.
     pub async fn magnet(&self, result: &SearchResult) -> Result<String> {
-        let url = format!("{}{}", self.base_url, result.detail_path);
+        self.magnet_at(&result.detail_path).await
+    }
+
+    /// Fetch the magnet link from a detail-page path (e.g. `/torrent/123/foo/`),
+    /// as carried by [`SearchResult::detail_path`].
+    pub async fn magnet_at(&self, detail_path: &str) -> Result<String> {
+        let url = format!("{}{}", self.base_url, detail_path);
         let html = self.get_html(&url).await?;
         model::parse_magnet(&html)
     }
