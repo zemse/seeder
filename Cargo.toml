@@ -18,6 +18,7 @@ include = [
     "src/**/*.rs",
     "Cargo.toml",
     "README.md",
+    "LICENSE",
     "docs/**/*.md",
 ]
 
