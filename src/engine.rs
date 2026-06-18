@@ -5,15 +5,18 @@
 //! transport-agnostic [`crate::protocol`] vocabulary the CLI and TUI consume.
 
 use std::collections::HashSet;
+use std::net::Ipv6Addr;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
 
 use anyhow::{anyhow, bail, Context, Result};
 use librqbit::api::TorrentIdOrHash;
+use librqbit::spawn_utils::BlockingSpawner;
 use librqbit::{
     create_torrent, AddTorrent, AddTorrentOptions, AddTorrentResponse, CreateTorrentOptions,
-    ManagedTorrent, Session, SessionOptions, SessionPersistenceConfig, TorrentStatsState,
+    DhtSessionConfig, ListenerMode, ListenerOptions, ManagedTorrent, Session, SessionOptions,
+    SessionPersistenceConfig, TorrentStatsState,
 };
 use librqbit_core::Id20;
 
@@ -41,22 +44,32 @@ impl Engine {
         std::fs::create_dir_all(&download_dir)
             .with_context(|| format!("creating download dir {}", download_dir.display()))?;
 
+        // librqbit 9 picks a single listen port (0 = OS-assigned); we anchor it
+        // at the low end of the configured range and bind dual-stack (`[::]`).
+        let listen_port = parse_port_range(&config.listen_ports)?.start;
         let opts = SessionOptions {
-            disable_dht: false,
+            // DHT on, with its routing table persisted under our own app dir
+            // (per `$SEEDER_HOME`) rather than librqbit's shared global cache —
+            // so two instances on one host don't collide on the cache file.
+            dht: Some(DhtSessionConfig {
+                persistence: Some(librqbit::dht::DhtPersistenceConfig {
+                    config_filename: Some(paths.session().join("dht.json")),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
             fastresume: true,
             persistence: Some(SessionPersistenceConfig::Json {
                 folder: Some(paths.session()),
             }),
-            // Keep the DHT routing table under our own app dir (per
-            // `$SEEDER_HOME`) instead of librqbit's shared global cache file.
-            // The default file pins a single UDP port, so two instances on one
-            // host collide; a per-instance file lets each bind its own port.
-            dht_config: Some(librqbit::dht::PersistentDhtConfig {
-                config_filename: Some(paths.session().join("dht.json")),
+            listen: Some(ListenerOptions {
+                // TCP + µTP (BEP 29) — µTP is the transport BEP 55 holepunch
+                // needs, and it's available in librqbit 9.
+                mode: ListenerMode::TcpAndUtp,
+                listen_addr: (Ipv6Addr::UNSPECIFIED, listen_port).into(),
+                enable_upnp_port_forwarding: config.nat.upnp,
                 ..Default::default()
             }),
-            listen_port_range: Some(parse_port_range(&config.listen_ports)?),
-            enable_upnp_port_forwarding: config.nat.upnp,
             ..Default::default()
         };
 
@@ -141,9 +154,10 @@ impl Engine {
         let path = expand_tilde(&req.path);
         let opts = CreateTorrentOptions {
             name: req.name.as_deref(),
+            trackers: req.trackers.clone(),
             piece_length: None,
         };
-        let created = create_torrent(&path, opts)
+        let created = create_torrent(&path, opts, &BlockingSpawner::new(1))
             .await
             .with_context(|| format!("creating torrent from {}", path.display()))?;
         let info_hash = created.info_hash();
@@ -278,7 +292,7 @@ impl Engine {
     /// The TCP port librqbit is listening on for incoming peers, if bound.
     /// The NAT layer maps this port on the gateway.
     pub fn listen_port(&self) -> Option<u16> {
-        self.session.tcp_listen_port()
+        self.session.listen_addr().map(|a| a.port())
     }
 
     /// Pause every torrent (used by the relay egress-cap cost guard).
@@ -407,8 +421,8 @@ fn summarize(id: usize, handle: &ManagedTorrent, download_dir: &Path) -> Torrent
                 down,
                 up,
                 PeerCount {
-                    connected: p.live as u32,
-                    total: p.seen as u32,
+                    connected: p.live,
+                    total: p.seen,
                 },
                 live.snapshot.fetched_bytes,
             )
