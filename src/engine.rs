@@ -5,11 +5,11 @@
 //! transport-agnostic [`crate::protocol`] vocabulary the CLI and TUI consume.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use librqbit::api::TorrentIdOrHash;
 use librqbit::{
     create_torrent, AddTorrent, AddTorrentOptions, AddTorrentResponse, CreateTorrentOptions,
@@ -27,6 +27,10 @@ use crate::protocol::{
 /// Owns the librqbit session.
 pub struct Engine {
     session: Arc<Session>,
+    /// The session's default download directory (tilde-expanded). librqbit
+    /// doesn't expose a torrent's resolved output folder publicly, so we
+    /// reconstruct on-disk paths from this for the TUI's open/reveal actions.
+    download_dir: PathBuf,
 }
 
 impl Engine {
@@ -56,10 +60,13 @@ impl Engine {
             ..Default::default()
         };
 
-        let session = Session::new_with_opts(download_dir, opts)
+        let session = Session::new_with_opts(download_dir.clone(), opts)
             .await
             .context("starting librqbit session")?;
-        Ok(Self { session })
+        Ok(Self {
+            session,
+            download_dir,
+        })
     }
 
     /// The info-hash a source resolves to *without* contacting the network —
@@ -169,14 +176,16 @@ impl Engine {
 
     /// Snapshot every torrent as a summary row.
     pub fn list(&self) -> Vec<TorrentSummary> {
-        self.session
-            .with_torrents(|it| it.map(|(id, handle)| summarize(id, handle)).collect())
+        self.session.with_torrents(|it| {
+            it.map(|(id, handle)| summarize(id, handle, &self.download_dir))
+                .collect()
+        })
     }
 
     /// Detailed info for one torrent (summary + files + magnet).
     pub fn info(&self, id: &str) -> Result<TorrentInfo> {
         let handle = self.handle(id)?;
-        let summary = summarize(handle.id(), &handle);
+        let summary = summarize(handle.id(), &handle, &self.download_dir);
         let info_hash = handle.info_hash().as_string();
         let magnet = build_magnet(&info_hash, handle.name().as_deref(), &[]);
 
@@ -226,7 +235,7 @@ impl Engine {
     }
 
     pub async fn remove(&self, id: &str, with_data: bool) -> Result<()> {
-        let idh = parse_id(id)?;
+        let idh = self.resolve_id(id)?;
         self.session
             .delete(idh, with_data)
             .await
@@ -323,8 +332,40 @@ impl Engine {
     /// Resolve a CLI id-or-hash string to a live handle.
     fn handle(&self, id: &str) -> Result<Arc<ManagedTorrent>> {
         self.session
-            .get(parse_id(id)?)
+            .get(self.resolve_id(id)?)
             .ok_or_else(|| anyhow!("no torrent with id {id}"))
+    }
+
+    /// Resolve a user-supplied id string to a concrete [`TorrentIdOrHash`].
+    /// Accepts a numeric session id, a full 40-hex info-hash, or an unambiguous
+    /// hex *prefix* of one — so `info c8d35c9e` works like `add` already does.
+    fn resolve_id(&self, id: &str) -> Result<TorrentIdOrHash> {
+        // Numeric id or full-length hash: parse directly.
+        if id.parse::<usize>().is_ok() || id.len() >= 40 {
+            return parse_id(id);
+        }
+        // Shorter all-hex string: treat as an info-hash prefix and match it
+        // against the live torrents, requiring exactly one hit.
+        let lower = id.to_ascii_lowercase();
+        if !lower.is_empty() && lower.bytes().all(|b| b.is_ascii_hexdigit()) {
+            let matches: Vec<String> = self.session.with_torrents(|it| {
+                it.filter_map(|(_, h)| {
+                    let hash = h.info_hash().as_string();
+                    hash.starts_with(&lower).then_some(hash)
+                })
+                .collect()
+            });
+            match matches.as_slice() {
+                [one] => return parse_id(one),
+                [] => bail!("no torrent matches info-hash prefix {id}"),
+                _ => bail!(
+                    "ambiguous info-hash prefix {id} ({} torrents match)",
+                    matches.len()
+                ),
+            }
+        }
+        // Not numeric, not hex: let the strict parser produce the error.
+        parse_id(id)
     }
 
     fn add_response(&self, resp: AddTorrentResponse) -> Result<AddResponse> {
@@ -345,8 +386,10 @@ impl Engine {
     }
 }
 
-/// Build a v1 summary row from a managed torrent.
-fn summarize(id: usize, handle: &ManagedTorrent) -> TorrentSummary {
+/// Build a v1 summary row from a managed torrent. `download_dir` is the
+/// session's default output folder, used to reconstruct the on-disk path
+/// (librqbit keeps the resolved per-torrent output folder private).
+fn summarize(id: usize, handle: &ManagedTorrent, download_dir: &Path) -> TorrentSummary {
     let stats = handle.stats();
     let total = stats.total_bytes;
     let progress = if total > 0 {
@@ -388,6 +431,25 @@ fn summarize(id: usize, handle: &ManagedTorrent) -> TorrentSummary {
         TorrentStatsState::Live => TorrentState::Downloading,
     };
 
+    // On-disk path to open/reveal: the file itself for a single-file torrent
+    // (librqbit drops it straight into the download dir), or the torrent's own
+    // subfolder for a multi-file one. Empty until metadata has resolved.
+    let data_path = handle
+        .with_metadata(|meta| {
+            if meta.file_infos.len() == 1 {
+                download_dir.join(&meta.file_infos[0].relative_filename)
+            } else {
+                // Multi-file torrents live under a subfolder named after the
+                // torrent (librqbit's default), matching `handle.name()`.
+                match handle.name() {
+                    Some(name) => download_dir.join(name),
+                    None => download_dir.to_path_buf(),
+                }
+            }
+        })
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+
     TorrentSummary {
         id,
         info_hash: handle.info_hash().as_string(),
@@ -406,6 +468,7 @@ fn summarize(id: usize, handle: &ManagedTorrent) -> TorrentSummary {
         fetched_bytes,
         uploaded_bytes: stats.uploaded_bytes,
         error: stats.error,
+        data_path,
     }
 }
 

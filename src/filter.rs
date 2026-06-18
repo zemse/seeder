@@ -215,6 +215,7 @@ mod tests {
             fetched_bytes: down,
             uploaded_bytes: up,
             error: None,
+            data_path: String::new(),
         }
     }
 
