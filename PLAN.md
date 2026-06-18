@@ -90,7 +90,7 @@ We adopt the modern rqbit/tailscale variant: **HTTP/JSON over a Unix domain sock
 
 ### Config file shape (`~/.seeder/config.toml`)
 ```toml
-download_dir   = "~/Downloads/seeder"
+download_dir   = "~/Downloads"        # defaults to the OS Downloads folder
 listen_ports   = "4240-4250"
 idle_shutdown  = "off"            # off keeps seeding; or e.g. "30m"
 [limits]

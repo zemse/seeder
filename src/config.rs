@@ -76,10 +76,25 @@ pub struct Relay {
     pub allow: Vec<String>,
 }
 
+/// The default download directory: the OS's real "Downloads" folder.
+///
+/// On macOS this is always `~/Downloads`. On Linux it is the XDG
+/// `XDG_DOWNLOAD_DIR` (so a relocated/localised Downloads is honoured), falling
+/// back to `~/Downloads` when no desktop user-dirs are configured (e.g. a
+/// headless server) — never a `~/seeder`-style folder. The directory is created
+/// on first use if it doesn't exist. Each torrent lands in its own subfolder
+/// here, like a browser download.
+fn default_download_dir() -> String {
+    directories::UserDirs::new()
+        .and_then(|d| d.download_dir().map(|p| p.to_path_buf()))
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "~/Downloads".to_string())
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
-            download_dir: "~/Downloads/seeder".to_string(),
+            download_dir: default_download_dir(),
             listen_ports: "4240-4250".to_string(),
             idle_shutdown: "off".to_string(),
             limits: Limits::default(),
