@@ -2,3 +2,5 @@
 # editor / OS cruft
 *.swp
 .DS_Store
+# local research scratch — third-party UI screenshots, not for redistribution
+/docs/research-shots/
