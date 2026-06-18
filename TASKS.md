@@ -76,6 +76,14 @@ is verifiably done (built/tested/observed). See PLAN.md for full detail.
 - [x] TUI row hover highlight (crossterm any-motion → `App::hovered`)
 
 ## Backlog — TUI / CLI polish
+- [x] **TUI redesign + Explore section** — cohesive `tui/theme.rs` palette
+      (rounded panels, source/state colours, fine sub-cell progress bars), two
+      top-level sections **Library**/**Explore** with a nav bar (`Tab` to
+      switch). Explore browses three **avenues** (TPB / YTS / 1337x) with a
+      per-avenue feed rail (TPB Top-100 by category, YTS latest, 1337x Top-100)
+      plus avenue-scoped `/` search; stale responses dropped via an epoch
+      counter. Added `x1337::Client::top100()` for the 1337x browse feed and a
+      `browse()`/`search_one()` layer in `src/search.rs`.
 - [x] Surface live **seeding activity** prominently — always-visible `↑ rate`
       per row + an 8-sample upload sparkline + a Ratio column (sortable), and
       share ratio in the detail Overview. Informed by `docs/gui-research.md`.

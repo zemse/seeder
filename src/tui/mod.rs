@@ -7,6 +7,7 @@
 //! is separated from IO; daemon-touching work is driven by [`app::Action`]s.
 
 mod app;
+mod theme;
 mod view;
 
 use std::io::{self, Stdout};
@@ -60,9 +61,11 @@ async fn event_loop(terminal: &mut Term, client: &DaemonClient, paths: &Paths) -
         }
     });
 
-    // Multi-source search results flow back in over this channel (the search
-    // itself runs on a spawned task so it never blocks the UI).
-    let (search_tx, mut search_rx) = mpsc::unbounded_channel::<Vec<crate::search::Outcome>>();
+    // Explore browse/search results flow back in over this channel, tagged with
+    // the request epoch so a stale response can be dropped. The fetch runs on a
+    // spawned task so it never blocks the UI.
+    let (explore_tx, mut explore_rx) =
+        mpsc::unbounded_channel::<(u64, u32, crate::search::Outcome)>();
 
     let mut input = EventStream::new();
     let mut ticker = tokio::time::interval(Duration::from_millis(1000));
@@ -78,7 +81,7 @@ async fn event_loop(terminal: &mut Term, client: &DaemonClient, paths: &Paths) -
                 match maybe_event {
                     Some(Ok(event)) => {
                         let action = handle_event(&mut app, event);
-                        exec_action(&mut app, client, &search_tx, action).await;
+                        exec_action(&mut app, client, &explore_tx, action).await;
                     }
                     Some(Err(_)) | None => break,
                 }
@@ -89,8 +92,8 @@ async fn event_loop(terminal: &mut Term, client: &DaemonClient, paths: &Paths) -
             Some(gs) = stats_rx.recv() => {
                 app.global = gs;
             }
-            Some(outcomes) = search_rx.recv() => {
-                app.set_search_results(outcomes);
+            Some((epoch, page, outcome)) = explore_rx.recv() => {
+                app.set_explore_results(epoch, page, outcome);
             }
         }
     }
@@ -113,7 +116,7 @@ fn handle_event(app: &mut App, event: Event) -> Action {
 async fn exec_action(
     app: &mut App,
     client: &DaemonClient,
-    search_tx: &mpsc::UnboundedSender<Vec<crate::search::Outcome>>,
+    explore_tx: &mpsc::UnboundedSender<(u64, u32, crate::search::Outcome)>,
     action: Action,
 ) {
     let outcome: Result<Option<String>> = match action {
@@ -122,19 +125,38 @@ async fn exec_action(
             app.should_quit = true;
             return;
         }
-        // Kick off a multi-source search on a background task; results arrive
-        // over `search_rx` and update the view then.
-        Action::Search(query) => {
-            let tx = search_tx.clone();
+        // Kick off a browse of one avenue's feed on a background task; results
+        // arrive over `explore_rx`, tagged with `epoch` so a stale response is
+        // dropped.
+        Action::Browse {
+            epoch,
+            source,
+            feed,
+            page,
+        } => {
+            let tx = explore_tx.clone();
             tokio::spawn(async move {
-                let _ = tx.send(crate::search::search_all(&query).await);
+                let _ = tx.send((epoch, page, crate::search::browse(source, feed, page).await));
+            });
+            return;
+        }
+        // Search one avenue on a background task.
+        Action::ExploreSearch {
+            epoch,
+            source,
+            query,
+            page,
+        } => {
+            let tx = explore_tx.clone();
+            tokio::spawn(async move {
+                let _ = tx.send((epoch, page, crate::search::search_one(source, &query, page).await));
             });
             return;
         }
         // Resolve the chosen result's magnet (fetching the 1337x detail page if
         // needed) and add it to the daemon.
-        Action::AddSearchHit(i) => {
-            let Some(hit) = app.search.hits.get(i).cloned() else {
+        Action::AddHit(i) => {
+            let Some(hit) = app.explore.hits.get(i).cloned() else {
                 return;
             };
             app.set_status(format!("resolving “{}” …", hit.name));

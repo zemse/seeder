@@ -25,16 +25,26 @@ pub fn ratio(down: u64, up: u64) -> String {
     }
 }
 
-/// A fixed-width unicode progress bar like `███████░░░`.
-pub fn progress_bar(fraction: f64, width: usize) -> String {
+/// A smooth progress bar with sub-cell precision: full cells are `█`, the
+/// leading edge uses one of eight left-aligned partial blocks, and the unfilled
+/// track is `░`. At width 4, `0.55` renders as `██▎░`.
+pub fn progress_bar_fine(fraction: f64, width: usize) -> String {
+    // Left-partial blocks ▏▎▍▌▋▊▉ for the 1/8…7/8 leading edge (index 0 unused).
+    const PARTIALS: [char; 8] = [' ', '▏', '▎', '▍', '▌', '▋', '▊', '▉'];
     let frac = fraction.clamp(0.0, 1.0);
-    let filled = (frac * width as f64).round() as usize;
-    let filled = filled.min(width);
+    let eighths = (frac * (width * 8) as f64).round() as usize;
+    let full = (eighths / 8).min(width);
+    let rem = eighths % 8;
     let mut s = String::with_capacity(width * 3);
-    for _ in 0..filled {
+    for _ in 0..full {
         s.push('█');
     }
-    for _ in filled..width {
+    let mut used = full;
+    if used < width && rem > 0 {
+        s.push(PARTIALS[rem]);
+        used += 1;
+    }
+    for _ in used..width {
         s.push('░');
     }
     s
@@ -161,10 +171,13 @@ mod tests {
     }
 
     #[test]
-    fn progress_bar_fills() {
-        assert_eq!(progress_bar(0.0, 4), "░░░░");
-        assert_eq!(progress_bar(1.0, 4), "████");
-        assert_eq!(progress_bar(0.5, 4), "██░░");
+    fn fine_progress_bar_fills_with_partials() {
+        assert_eq!(progress_bar_fine(0.0, 4), "░░░░");
+        assert_eq!(progress_bar_fine(1.0, 4), "████");
+        assert_eq!(progress_bar_fine(0.5, 4), "██░░"); // exactly two cells
+        // 0.55 of 4 cells = 17.6 eighths → round 18 → 2 full + 2/8 partial.
+        assert_eq!(progress_bar_fine(0.55, 4), "██▎░");
+        assert_eq!(progress_bar_fine(2.0, 4), "████"); // clamped
     }
 
     #[test]

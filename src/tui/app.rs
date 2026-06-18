@@ -13,36 +13,87 @@ use ratatui::widgets::TableState;
 
 use crate::nat::NatStatus;
 use crate::protocol::{GlobalStats, TorrentInfo, TorrentState, TorrentSummary};
+use crate::search::{Hit, Outcome, Source};
 
-/// Which top-level screen is showing.
+/// Which top-level screen is showing. `Home` is the download library; `Explore`
+/// browses/searches torrent sources; `Detail` is the per-torrent inspector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
     Home,
     Detail,
+    Explore,
+}
+
+impl View {
+    /// The two switchable top-level sections, in nav-bar order.
+    pub const SECTIONS: [View; 2] = [View::Home, View::Explore];
+
+    /// Label shown in the top navigation bar.
+    pub fn nav_label(self) -> &'static str {
+        match self {
+            View::Home | View::Detail => "Library",
+            View::Explore => "Explore",
+        }
+    }
+}
+
+/// The browse/search sources, in Explore avenue-tab order. The first is the
+/// default when Explore opens.
+pub const AVENUES: [Source; 3] = [Source::Apibay, Source::Yts, Source::X1337];
+
+/// Which pane of the Explore screen the keys currently drive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ExploreFocus {
+    /// The left feed/category rail.
+    Rail,
+    /// The results table.
+    #[default]
+    Results,
+    /// The search input line.
     Search,
 }
 
-/// Where keystrokes go within the Search view.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SearchFocus {
-    /// Editing the query line.
-    #[default]
-    Input,
-    /// Navigating the results list.
-    Results,
+/// State for the Explore screen: a chosen avenue + feed, the loaded results, and
+/// a search box scoped to the active avenue. An [`epoch`](Self::epoch) counter
+/// lets late-arriving results from a superseded request be dropped.
+#[derive(Default)]
+pub struct ExploreState {
+    /// Index into [`AVENUES`].
+    pub avenue: usize,
+    /// Index into the active avenue's [`feeds`](crate::search::feeds).
+    pub feed: usize,
+    /// Highlighted feed in the rail (committed into `feed` on load).
+    pub rail: usize,
+    pub focus: ExploreFocus,
+    pub hits: Vec<Hit>,
+    pub table: TableState,
+    /// Current search-box contents.
+    pub query: String,
+    /// `Some(query)` while showing search results (vs. a browse feed).
+    pub searching: Option<String>,
+    /// A one-line status (`"loading…"`, `"45 items"`, `"1337x: blocked"`).
+    pub status: String,
+    /// True while a browse/search request is in flight.
+    pub busy: bool,
+    /// Bumped on every fresh load/search; results tagged with a stale epoch are
+    /// ignored. Page fetches within one load reuse the same epoch.
+    pub epoch: u64,
+    /// Zero-based page of the current feed/search loaded so far.
+    pub page: u32,
+    /// Whether another page is likely available (drives load-more-on-scroll).
+    pub more: bool,
 }
 
-/// State for the multi-source search view.
-#[derive(Default)]
-pub struct SearchState {
-    pub query: String,
-    pub focus: SearchFocus,
-    pub hits: Vec<crate::search::Hit>,
-    pub table: TableState,
-    /// A one-line summary (`"searching…"`, `"24 results  (TPB: 24, YTS: blocked)"`).
-    pub status: String,
-    /// True while a search is in flight.
-    pub busy: bool,
+impl ExploreState {
+    /// The active avenue's source.
+    pub fn source(&self) -> Source {
+        AVENUES[self.avenue.min(AVENUES.len() - 1)]
+    }
+
+    /// The feeds offered by the active avenue.
+    pub fn feeds(&self) -> &'static [crate::search::Feed] {
+        crate::search::feeds(self.source())
+    }
 }
 
 /// Status filter (tabs + sidebar).
@@ -172,15 +223,30 @@ pub enum Action {
     OpenPath(String),
     /// Reveal the torrent's data in the file manager.
     RevealPath(String),
-    /// Run a multi-source search for the given query.
-    Search(String),
-    /// Add the search result at this index (resolving its magnet first).
-    AddSearchHit(usize),
+    /// Load one page of a browse feed for an avenue. `epoch` tags the request so
+    /// a stale response (the user moved on) can be discarded.
+    Browse {
+        epoch: u64,
+        source: Source,
+        feed: usize,
+        page: u32,
+    },
+    /// Search one page of one avenue for `query`.
+    ExploreSearch {
+        epoch: u64,
+        source: Source,
+        query: String,
+        page: u32,
+    },
+    /// Add the Explore result at this index (resolving its magnet first).
+    AddHit(usize),
 }
 
 /// Clickable regions captured at render time for hit-testing on mouse down.
 #[derive(Default)]
 pub struct HotZones {
+    /// Top navigation tabs → the section they switch to.
+    pub nav: Vec<(ratatui::layout::Rect, View)>,
     /// Filter tabs / sidebar entries → the filter they select.
     pub filters: Vec<(ratatui::layout::Rect, Filter)>,
     /// Table header cells → the sort key they set.
@@ -190,6 +256,10 @@ pub struct HotZones {
     pub table_rows_y0: u16,
     /// Detail inspector tabs.
     pub detail_tabs: Vec<(ratatui::layout::Rect, DetailTab)>,
+    /// Explore avenue tabs → avenue index.
+    pub explore_avenues: Vec<(ratatui::layout::Rect, usize)>,
+    /// Explore feed-rail entries → feed index.
+    pub explore_feeds: Vec<(ratatui::layout::Rect, usize)>,
 }
 
 pub struct App {
@@ -216,8 +286,8 @@ pub struct App {
     /// Recent upload-rate samples per torrent id (oldest → newest), for the
     /// per-row seeding sparkline. One sample is pushed each poll tick.
     pub up_history: HashMap<usize, VecDeque<u64>>,
-    /// Multi-source search view state.
-    pub search: SearchState,
+    /// Explore (browse + search) screen state.
+    pub explore: ExploreState,
 }
 
 /// How many upload-rate samples to retain per torrent for the sparkline
@@ -246,7 +316,7 @@ impl App {
             hot: HotZones::default(),
             hovered: None,
             up_history: HashMap::new(),
-            search: SearchState::default(),
+            explore: ExploreState::default(),
         }
     }
 
@@ -401,7 +471,7 @@ impl App {
         match self.view {
             View::Home => self.on_key_home(key),
             View::Detail => self.on_key_detail(key),
-            View::Search => self.on_key_search(key),
+            View::Explore => self.on_key_explore(key),
         }
     }
 
@@ -409,10 +479,9 @@ impl App {
         match key.code {
             KeyCode::Char('q') => return Action::Quit,
             KeyCode::Char('a') => self.popup = Some(String::new()),
-            KeyCode::Char('/') => {
-                self.view = View::Search;
-                self.search.focus = SearchFocus::Input;
-            }
+            // Tab / Shift+Tab switch top-level section → Explore.
+            KeyCode::Tab | KeyCode::BackTab => return self.enter_explore(false),
+            KeyCode::Char('/') => return self.enter_explore(true),
             KeyCode::Char('j') | KeyCode::Down => self.move_selection(1),
             KeyCode::Char('k') | KeyCode::Up => self.move_selection(-1),
             KeyCode::Char('g') => self.table.select(Some(0)),
@@ -432,7 +501,6 @@ impl App {
                 self.sort = self.sort.next();
             }
             KeyCode::Char('S') => self.sort_desc = !self.sort_desc,
-            KeyCode::Tab => self.cycle_filter(),
             KeyCode::Char(c @ '1'..='5') => {
                 let i = c as usize - '1' as usize;
                 self.filter = Filter::ALL[i];
@@ -551,15 +619,6 @@ impl App {
         }
     }
 
-    fn cycle_filter(&mut self) {
-        let cur = Filter::ALL
-            .iter()
-            .position(|&f| f == self.filter)
-            .unwrap_or(0);
-        self.filter = Filter::ALL[(cur + 1) % Filter::ALL.len()];
-        self.table.select(Some(0));
-    }
-
     fn toggle_pause_selected(&mut self) -> Action {
         match self.selected() {
             Some(t) if t.state == TorrentState::Paused => Action::Resume(t.id.to_string()),
@@ -568,86 +627,259 @@ impl App {
         }
     }
 
-    fn on_key_search(&mut self, key: KeyEvent) -> Action {
-        match self.search.focus {
-            SearchFocus::Input => match key.code {
-                KeyCode::Esc => self.view = View::Home,
-                KeyCode::Enter => {
-                    let q = self.search.query.trim().to_string();
-                    if !q.is_empty() {
-                        self.search.busy = true;
-                        self.search.status = format!("searching “{q}” …");
-                        return Action::Search(q);
-                    }
-                }
-                KeyCode::Backspace => {
-                    self.search.query.pop();
-                }
-                KeyCode::Down | KeyCode::Tab if !self.search.hits.is_empty() => {
-                    self.search.focus = SearchFocus::Results;
-                    self.search.table.select(Some(0));
-                }
-                KeyCode::Char(c) => self.search.query.push(c),
-                _ => {}
+    // ── Explore ─────────────────────────────────────────────────────────────
+
+    /// Switch to the Explore screen and kick off a load of the current avenue's
+    /// default feed. `search` puts the keys in the search box; otherwise the
+    /// results pane is focused.
+    pub(crate) fn enter_explore(&mut self, search: bool) -> Action {
+        self.view = View::Explore;
+        self.explore.focus = if search {
+            ExploreFocus::Search
+        } else {
+            ExploreFocus::Results
+        };
+        // Load the active feed so there's content immediately (idempotent if
+        // we're already showing it).
+        self.explore_load_feed(self.explore.feed)
+    }
+
+    /// Begin loading feed `feed` of the active avenue from page 0: bump the
+    /// epoch, clear any search mode, mark busy, and return the first
+    /// [`Action::Browse`] to perform.
+    fn explore_load_feed(&mut self, feed: usize) -> Action {
+        let n = self.explore.feeds().len();
+        let feed = feed.min(n.saturating_sub(1));
+        self.explore.feed = feed;
+        self.explore.rail = feed;
+        self.explore.searching = None;
+        self.explore.busy = true;
+        self.explore.epoch += 1;
+        self.explore.page = 0;
+        self.explore.more = false;
+        self.explore.status = "loading…".into();
+        Action::Browse {
+            epoch: self.explore.epoch,
+            source: self.explore.source(),
+            feed,
+            page: 0,
+        }
+    }
+
+    /// Fetch the next page of the current feed/search and append it. No-op while
+    /// a request is in flight or when no further pages exist. Reuses the current
+    /// epoch so the appended page isn't treated as stale.
+    fn explore_next_page(&mut self) -> Action {
+        if self.explore.busy || !self.explore.more {
+            return Action::None;
+        }
+        self.explore.busy = true;
+        self.explore.page += 1;
+        let page = self.explore.page;
+        let source = self.explore.source();
+        match self.explore.searching.clone() {
+            Some(query) => Action::ExploreSearch {
+                epoch: self.explore.epoch,
+                source,
+                query,
+                page,
             },
-            SearchFocus::Results => match key.code {
-                KeyCode::Esc => self.search.focus = SearchFocus::Input,
-                KeyCode::Char('q') => return Action::Quit,
-                KeyCode::Char('/') => self.search.focus = SearchFocus::Input,
-                KeyCode::Char('j') | KeyCode::Down => self.move_search(1),
-                KeyCode::Char('k') | KeyCode::Up => {
-                    if self.search.table.selected() == Some(0) {
-                        self.search.focus = SearchFocus::Input;
-                    } else {
-                        self.move_search(-1);
-                    }
-                }
-                KeyCode::Enter => {
-                    if let Some(i) = self.search.table.selected() {
-                        if i < self.search.hits.len() {
-                            return Action::AddSearchHit(i);
-                        }
-                    }
-                }
-                _ => {}
+            None => Action::Browse {
+                epoch: self.explore.epoch,
+                source,
+                feed: self.explore.feed,
+                page,
             },
+        }
+    }
+
+    /// Move the results selection down one, fetching the next page when the
+    /// cursor reaches the end of what's loaded.
+    fn explore_move_down(&mut self) -> Action {
+        self.move_explore(1);
+        let n = self.explore.hits.len();
+        if n > 0 && self.explore.table.selected() == Some(n - 1) {
+            return self.explore_next_page();
         }
         Action::None
     }
 
-    fn move_search(&mut self, delta: isize) {
-        let n = self.search.hits.len();
+    /// Switch to avenue `idx` (wrapping) and load its default feed.
+    fn explore_set_avenue(&mut self, idx: usize) -> Action {
+        self.explore.avenue = idx % AVENUES.len();
+        self.explore.focus = ExploreFocus::Results;
+        self.explore_load_feed(0)
+    }
+
+    fn on_key_explore(&mut self, key: KeyEvent) -> Action {
+        // Ctrl-C always quits.
+        if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            return Action::Quit;
+        }
+        match self.explore.focus {
+            ExploreFocus::Search => self.on_key_explore_search(key),
+            ExploreFocus::Rail => self.on_key_explore_rail(key),
+            ExploreFocus::Results => self.on_key_explore_results(key),
+        }
+    }
+
+    fn on_key_explore_search(&mut self, key: KeyEvent) -> Action {
+        match key.code {
+            // Esc abandons the search box, back to the results pane.
+            KeyCode::Esc => self.explore.focus = ExploreFocus::Results,
+            KeyCode::Enter => {
+                let q = self.explore.query.trim().to_string();
+                if q.is_empty() {
+                    // Empty query → reload the browse feed.
+                    return self.explore_load_feed(self.explore.feed);
+                }
+                self.explore.busy = true;
+                self.explore.searching = Some(q.clone());
+                self.explore.focus = ExploreFocus::Results;
+                self.explore.epoch += 1;
+                self.explore.page = 0;
+                self.explore.more = false;
+                self.explore.status = format!("searching “{q}” …");
+                return Action::ExploreSearch {
+                    epoch: self.explore.epoch,
+                    source: self.explore.source(),
+                    query: q,
+                    page: 0,
+                };
+            }
+            KeyCode::Backspace => {
+                self.explore.query.pop();
+            }
+            KeyCode::Char(c) => self.explore.query.push(c),
+            _ => {}
+        }
+        Action::None
+    }
+
+    fn on_key_explore_rail(&mut self, key: KeyEvent) -> Action {
+        match key.code {
+            KeyCode::Tab | KeyCode::BackTab => self.view = View::Home,
+            KeyCode::Esc => self.explore.focus = ExploreFocus::Results,
+            KeyCode::Char('q') => return Action::Quit,
+            KeyCode::Char('/') => self.explore.focus = ExploreFocus::Search,
+            KeyCode::Char('j') | KeyCode::Down => self.move_rail(1),
+            KeyCode::Char('k') | KeyCode::Up => self.move_rail(-1),
+            KeyCode::Char(']') => return self.explore_set_avenue(self.explore.avenue + 1),
+            KeyCode::Char('[') => {
+                return self.explore_set_avenue(self.explore.avenue + AVENUES.len() - 1)
+            }
+            KeyCode::Char(c @ '1'..='3') => {
+                return self.explore_set_avenue(c as usize - '1' as usize)
+            }
+            // Enter / l / → load the highlighted feed and jump to results.
+            KeyCode::Enter | KeyCode::Char('l') | KeyCode::Right => {
+                return self.explore_load_feed(self.explore.rail)
+            }
+            _ => {}
+        }
+        Action::None
+    }
+
+    fn on_key_explore_results(&mut self, key: KeyEvent) -> Action {
+        match key.code {
+            KeyCode::Tab | KeyCode::BackTab => self.view = View::Home,
+            KeyCode::Esc => self.view = View::Home,
+            KeyCode::Char('q') => return Action::Quit,
+            KeyCode::Char('/') => self.explore.focus = ExploreFocus::Search,
+            KeyCode::Char('h') | KeyCode::Left => self.explore.focus = ExploreFocus::Rail,
+            KeyCode::Char('j') | KeyCode::Down => return self.explore_move_down(),
+            KeyCode::Char('k') | KeyCode::Up => self.move_explore(-1),
+            KeyCode::Char('g') => self.explore.table.select(Some(0)),
+            KeyCode::Char('G') => {
+                let n = self.explore.hits.len();
+                if n > 0 {
+                    self.explore.table.select(Some(n - 1));
+                }
+            }
+            KeyCode::Char(']') => return self.explore_set_avenue(self.explore.avenue + 1),
+            KeyCode::Char('[') => {
+                return self.explore_set_avenue(self.explore.avenue + AVENUES.len() - 1)
+            }
+            KeyCode::Char(c @ '1'..='3') => {
+                return self.explore_set_avenue(c as usize - '1' as usize)
+            }
+            KeyCode::Enter => {
+                if let Some(i) = self.explore.table.selected() {
+                    if i < self.explore.hits.len() {
+                        return Action::AddHit(i);
+                    }
+                }
+            }
+            _ => {}
+        }
+        Action::None
+    }
+
+    fn move_rail(&mut self, delta: isize) {
+        let n = self.explore.feeds().len();
         if n == 0 {
             return;
         }
-        let cur = self.search.table.selected().unwrap_or(0) as isize;
-        let next = (cur + delta).clamp(0, n as isize - 1);
-        self.search.table.select(Some(next as usize));
+        let cur = self.explore.rail as isize;
+        self.explore.rail = (cur + delta).clamp(0, n as isize - 1) as usize;
     }
 
-    /// Fold per-source search outcomes into the flat, seeders-sorted result
-    /// list plus a one-line status summarising counts and any source errors.
-    pub fn set_search_results(&mut self, outcomes: Vec<crate::search::Outcome>) {
-        let mut hits = Vec::new();
-        let mut notes = Vec::new();
-        for o in outcomes {
-            let label = o.source.label();
-            match &o.error {
-                Some(e) => notes.push(format!("{label}: {}", short_error(e))),
-                None => notes.push(format!("{label}: {}", o.hits.len())),
-            }
-            hits.extend(o.hits);
+    fn move_explore(&mut self, delta: isize) {
+        let n = self.explore.hits.len();
+        if n == 0 {
+            return;
         }
-        hits.sort_by_key(|h| std::cmp::Reverse(h.seeders)); // most seeders first
-        self.search.busy = false;
-        self.search.status = format!("{} results  ({})", hits.len(), notes.join(", "));
-        self.search.focus = if hits.is_empty() {
-            SearchFocus::Input
+        let cur = self.explore.table.selected().unwrap_or(0) as isize;
+        let next = (cur + delta).clamp(0, n as isize - 1);
+        self.explore.table.select(Some(next as usize));
+    }
+
+    /// Fold one page of a single-source outcome into the results list — replacing
+    /// on page 0, appending on later pages (in source order, which is already
+    /// meaningful: Top-100 by seeders, Recent/Latest by date). Results tagged
+    /// with a superseded epoch are dropped, so a slow source that resolves after
+    /// the user moved on can't clobber the view.
+    pub fn set_explore_results(&mut self, epoch: u64, page: u32, outcome: Outcome) {
+        if epoch != self.explore.epoch {
+            return; // stale — the user switched avenue/feed/search since.
+        }
+        let label = outcome.source.label();
+        self.explore.busy = false;
+        self.explore.more = outcome.error.is_none() && outcome.more;
+
+        if let Some(e) = &outcome.error {
+            if page == 0 {
+                self.explore.hits.clear();
+                self.explore.table.select(None);
+            }
+            self.explore.status = format!("{label}: {}", short_error(e));
+            return;
+        }
+
+        if page == 0 {
+            self.explore.hits = outcome.hits;
+            self.explore
+                .table
+                .select((!self.explore.hits.is_empty()).then_some(0));
         } else {
-            SearchFocus::Results
+            self.explore.hits.extend(outcome.hits);
+        }
+
+        let n = self.explore.hits.len();
+        self.explore.status = if n == 0 {
+            "no results".into()
+        } else {
+            let noun = if self.explore.searching.is_some() {
+                "results"
+            } else {
+                "items"
+            };
+            if self.explore.more {
+                format!("{n} {noun} · more on scroll")
+            } else {
+                format!("{n} {noun}")
+            }
         };
-        self.search.table.select((!hits.is_empty()).then_some(0));
-        self.search.hits = hits;
     }
 
     /// Handle a mouse event using the hot zones captured at the last render.
@@ -658,11 +890,18 @@ impl App {
         };
         match m.kind {
             MouseEventKind::ScrollDown => {
+                if self.view == View::Explore {
+                    return self.explore_move_down();
+                }
                 self.move_selection(1);
                 Action::None
             }
             MouseEventKind::ScrollUp => {
-                self.move_selection(-1);
+                if self.view == View::Explore {
+                    self.move_explore(-1);
+                } else {
+                    self.move_selection(-1);
+                }
                 Action::None
             }
             MouseEventKind::Down(MouseButton::Left) => self.on_click(pos),
@@ -691,6 +930,49 @@ impl App {
     }
 
     fn on_click(&mut self, pos: Position) -> Action {
+        // Top navigation tabs (Library / Explore) — available on every screen.
+        for (rect, target) in self.hot.nav.clone() {
+            if rect.contains(pos) {
+                return match target {
+                    View::Explore if self.view != View::Explore => self.enter_explore(false),
+                    View::Explore => Action::None,
+                    _ => {
+                        self.view = View::Home;
+                        Action::None
+                    }
+                };
+            }
+        }
+
+        // Explore screen: avenue tabs, feed rail, result rows.
+        if self.view == View::Explore {
+            for (rect, idx) in self.hot.explore_avenues.clone() {
+                if rect.contains(pos) {
+                    return self.explore_set_avenue(idx);
+                }
+            }
+            for (rect, idx) in self.hot.explore_feeds.clone() {
+                if rect.contains(pos) {
+                    self.explore.rail = idx;
+                    return self.explore_load_feed(idx);
+                }
+            }
+            if let Some(area) = self.hot.table_area {
+                if area.contains(pos) && pos.y >= self.hot.table_rows_y0 {
+                    let row = (pos.y - self.hot.table_rows_y0) as usize;
+                    if row < self.explore.hits.len() {
+                        let already = self.explore.table.selected() == Some(row);
+                        self.explore.table.select(Some(row));
+                        self.explore.focus = ExploreFocus::Results;
+                        if already {
+                            return Action::AddHit(row);
+                        }
+                    }
+                }
+            }
+            return Action::None;
+        }
+
         // Filter tabs / sidebar.
         for (rect, f) in &self.hot.filters {
             if rect.contains(pos) {
@@ -851,11 +1133,25 @@ mod tests {
     }
 
     #[test]
-    fn tab_cycles_filter() {
+    fn tab_enters_explore_and_loads_default_feed() {
         let mut app = sample_app();
-        assert_eq!(app.filter, Filter::All);
+        assert_eq!(app.view, View::Home);
+        // Tab switches section → Explore, kicking off a browse of avenue 0's
+        // first feed.
+        let action = app.on_key(key(KeyCode::Tab));
+        assert_eq!(app.view, View::Explore);
+        assert_eq!(
+            action,
+            Action::Browse {
+                epoch: 1,
+                source: AVENUES[0],
+                feed: 0,
+                page: 0,
+            }
+        );
+        // Tab again returns to the Library.
         app.on_key(key(KeyCode::Tab));
-        assert_eq!(app.filter, Filter::Downloading);
+        assert_eq!(app.view, View::Home);
     }
 
     #[test]
@@ -879,55 +1175,138 @@ mod tests {
         assert_eq!(app.on_key(key(KeyCode::Char('q'))), Action::Quit);
     }
 
-    #[test]
-    fn search_flow_folds_and_sorts_results() {
-        use crate::search::{Hit, Magnet, Outcome, Source};
-        let mut app = App::new();
-
-        // `/` opens search; type a query; Enter dispatches a Search action.
-        app.on_key(key(KeyCode::Char('/')));
-        assert_eq!(app.view, View::Search);
-        for c in "linux".chars() {
-            app.on_key(key(KeyCode::Char(c)));
-        }
-        assert_eq!(
-            app.on_key(key(KeyCode::Enter)),
-            Action::Search("linux".into())
-        );
-
-        // Fold results from two sources (one errored).
-        let hit = |src, seeders| Hit {
+    fn hit(src: Source, seeders: u64) -> Hit {
+        Hit {
             source: src,
             name: "x".into(),
             seeders,
             leechers: 0,
             size: "1 GiB".into(),
-            magnet: Magnet::Ready("magnet:?x".into()),
-        };
-        app.set_search_results(vec![
-            Outcome {
-                source: Source::Apibay,
-                hits: vec![hit(Source::Apibay, 5), hit(Source::Apibay, 50)],
-                error: None,
-            },
-            Outcome {
-                source: Source::Yts,
-                hits: vec![],
-                error: Some("error sending request for url".into()),
-            },
-        ]);
-        assert_eq!(app.search.hits.len(), 2);
-        assert_eq!(app.search.hits[0].seeders, 50); // sorted desc
-        assert_eq!(app.search.focus, SearchFocus::Results);
-        assert!(app.search.status.contains("2 results"));
-        assert!(app.search.status.contains("YTS: unreachable")); // DNS-style → unreachable
+            info: None,
+            magnet: crate::search::Magnet::Ready("magnet:?x".into()),
+        }
+    }
 
-        // Enter on a result adds it; Esc walks back to Home.
-        assert_eq!(app.on_key(key(KeyCode::Enter)), Action::AddSearchHit(0));
-        app.on_key(key(KeyCode::Esc));
-        assert_eq!(app.search.focus, SearchFocus::Input);
+    fn outcome(hits: Vec<Hit>, more: bool) -> Outcome {
+        Outcome {
+            source: Source::Apibay,
+            hits,
+            error: None,
+            more,
+        }
+    }
+
+    #[test]
+    fn explore_browse_loads_and_drops_stale() {
+        let mut app = App::new();
+
+        // `/` opens Explore in search-input focus and loads the default feed
+        // (epoch 1, avenue 0, feed 0, page 0).
+        let action = app.on_key(key(KeyCode::Char('/')));
+        assert_eq!(app.view, View::Explore);
+        assert_eq!(app.explore.focus, ExploreFocus::Search);
+        assert_eq!(
+            action,
+            Action::Browse {
+                epoch: 1,
+                source: AVENUES[0],
+                feed: 0,
+                page: 0,
+            }
+        );
+
+        // Results arrive for epoch 1 in source order (no re-sort).
+        app.set_explore_results(
+            1,
+            0,
+            outcome(vec![hit(Source::Apibay, 5), hit(Source::Apibay, 50)], false),
+        );
+        assert_eq!(app.explore.hits.len(), 2);
+        assert_eq!(app.explore.hits[0].seeders, 5); // preserved source order
+        assert!(app.explore.status.contains("2 items"));
+        assert!(!app.explore.busy);
+
+        // A late response from a superseded epoch is ignored.
+        app.set_explore_results(0, 0, outcome(vec![hit(Source::Apibay, 999)], false));
+        assert_eq!(app.explore.hits.len(), 2); // unchanged
+    }
+
+    #[test]
+    fn explore_paginates_on_scroll_to_bottom() {
+        let mut app = App::new();
+        app.enter_explore(false); // epoch 1, page 0
+                                  // Page 0 with `more` → another page is available.
+        app.set_explore_results(1, 0, outcome(vec![hit(Source::Apibay, 9)], true));
+        assert!(app.explore.more);
+        assert!(app.explore.status.contains("more"));
+
+        // Cursor is on the only (last) row; pressing j fetches page 1.
+        let action = app.on_key(key(KeyCode::Char('j')));
+        assert_eq!(
+            action,
+            Action::Browse {
+                epoch: 1, // same epoch — an append, not a fresh load
+                source: AVENUES[0],
+                feed: 0,
+                page: 1,
+            }
+        );
+        assert!(app.explore.busy);
+
+        // Page 1 appends (no further pages).
+        app.set_explore_results(1, 1, outcome(vec![hit(Source::Apibay, 4)], false));
+        assert_eq!(app.explore.hits.len(), 2);
+        assert!(!app.explore.more);
+
+        // At the end with no more pages, j just stops — no fetch.
+        app.explore.table.select(Some(1));
+        assert_eq!(app.on_key(key(KeyCode::Char('j'))), Action::None);
+    }
+
+    #[test]
+    fn explore_search_within_avenue_and_add_hit() {
+        let mut app = App::new();
+        app.enter_explore(true); // Explore, search focus, epoch 1
+        for c in "linux".chars() {
+            app.on_key(key(KeyCode::Char(c)));
+        }
+        // Enter dispatches a search scoped to the active avenue (epoch bumps).
+        assert_eq!(
+            app.on_key(key(KeyCode::Enter)),
+            Action::ExploreSearch {
+                epoch: 2,
+                source: AVENUES[0],
+                query: "linux".into(),
+                page: 0,
+            }
+        );
+        assert_eq!(app.explore.focus, ExploreFocus::Results);
+
+        app.set_explore_results(2, 0, outcome(vec![hit(Source::Apibay, 7)], false));
+        assert!(app.explore.status.contains("1 results"));
+        // Enter on a result adds it.
+        assert_eq!(app.on_key(key(KeyCode::Enter)), Action::AddHit(0));
+        // Esc walks back to the Library.
         app.on_key(key(KeyCode::Esc));
         assert_eq!(app.view, View::Home);
+    }
+
+    #[test]
+    fn explore_avenue_switch_resets_feed() {
+        let mut app = App::new();
+        app.enter_explore(false);
+        // `]` advances to avenue 1 (YTS), loading its feed 0 with a fresh epoch.
+        let action = app.on_key(key(KeyCode::Char(']')));
+        assert_eq!(app.explore.avenue, 1);
+        assert_eq!(
+            action,
+            Action::Browse {
+                epoch: 2,
+                source: AVENUES[1],
+                feed: 0,
+                page: 0,
+            }
+        );
     }
 
     #[test]

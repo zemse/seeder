@@ -1,19 +1,22 @@
 //! Rendering for the TUI. Every clickable region is recorded into
 //! [`super::app::HotZones`] as it is laid out, so mouse hit-testing in `app`
 //! stays in sync with what is on screen.
+//!
+//! The visual language (palette, panels, badges) lives in [`super::theme`];
+//! this module only composes it into screens.
 
-use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::layout::{Alignment, Constraint, Layout, Rect};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Clear, Gauge, Paragraph, Row, Table, Wrap};
 use ratatui::Frame;
 
-use crate::protocol::{TorrentState, TorrentSummary};
-use crate::util::{human_bytes, human_eta, progress_bar, ratio, sparkline};
-
 use crate::nat::Reachability;
+use crate::protocol::{TorrentState, TorrentSummary};
+use crate::util::{human_bytes, human_eta, progress_bar_fine, ratio, sparkline};
 
-use super::app::{App, DetailTab, Filter, SortKey, View};
+use super::app::{App, DetailTab, ExploreFocus, Filter, SortKey, View, AVENUES};
+use super::theme;
 
 /// Render the whole UI for the current frame.
 pub fn render(f: &mut Frame, app: &mut App) {
@@ -23,7 +26,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
     match app.view {
         View::Home => render_home(f, app),
         View::Detail => render_detail(f, app),
-        View::Search => render_search(f, app),
+        View::Explore => render_explore(f, app),
     }
 
     if app.popup.is_some() {
@@ -31,115 +34,10 @@ pub fn render(f: &mut Frame, app: &mut App) {
     }
 }
 
-fn render_search(f: &mut Frame, app: &mut App) {
-    use crate::tui::app::SearchFocus;
-    let rows = Layout::vertical([
-        Constraint::Length(1), // title
-        Constraint::Length(1), // query input
-        Constraint::Length(1), // status
-        Constraint::Min(0),    // results
-        Constraint::Length(1), // keybar
-    ])
-    .split(f.area());
+// ── Shared chrome ───────────────────────────────────────────────────────────
 
-    f.render_widget(
-        Paragraph::new(Span::styled(
-            " Search — TPB · YTS · 1337x ",
-            Style::new().fg(Color::Black).bg(Color::Cyan).bold(),
-        )),
-        rows[0],
-    );
-
-    // Query line — show a cursor caret only while the input is focused.
-    let input_focused = app.search.focus == SearchFocus::Input;
-    let caret = if input_focused { "▏" } else { "" };
-    let prompt = Line::from(vec![
-        Span::styled("  search: ", Style::new().fg(Color::Gray)),
-        Span::raw(format!("{}{caret}", app.search.query)),
-    ]);
-    f.render_widget(Paragraph::new(prompt), rows[1]);
-
-    let status = if app.search.busy {
-        Span::styled(
-            format!("  {}", app.search.status),
-            Style::new().fg(Color::Yellow),
-        )
-    } else {
-        Span::styled(
-            format!("  {}", app.search.status),
-            Style::new().fg(Color::DarkGray),
-        )
-    };
-    f.render_widget(Paragraph::new(status), rows[2]);
-
-    // Results table.
-    let result_rows: Vec<Row> = app
-        .search
-        .hits
-        .iter()
-        .map(|h| {
-            Row::new(vec![
-                Cell::from(h.source.label()).style(Style::new().fg(source_color(h.source))),
-                Cell::from(h.name.clone()),
-                Cell::from(format!("↑{}", h.seeders)).style(Style::new().fg(Color::Magenta)),
-                Cell::from(format!("↓{}", h.leechers)).style(Style::new().fg(Color::DarkGray)),
-                Cell::from(h.size.clone()),
-            ])
-        })
-        .collect();
-    let widths = [
-        Constraint::Length(6),
-        Constraint::Min(20),
-        Constraint::Length(8),
-        Constraint::Length(8),
-        Constraint::Length(11),
-    ];
-    let table = Table::new(result_rows, widths)
-        .header(Row::new(["Src", "Name", "Seeds", "Leech", "Size"]).style(Style::new().bold()))
-        .row_highlight_style(
-            Style::new()
-                .bg(Color::DarkGray)
-                .add_modifier(Modifier::BOLD),
-        )
-        .highlight_symbol("▸ ");
-    f.render_stateful_widget(table, rows[3], &mut app.search.table);
-
-    let keys = if input_focused {
-        " type a query  Enter search  ↓ results  Esc back "
-    } else {
-        " j/k move  Enter add  / edit query  Esc back  q quit "
-    };
-    render_keybar(f, rows[4], keys);
-}
-
-fn source_color(s: crate::search::Source) -> Color {
-    match s {
-        crate::search::Source::Apibay => Color::Cyan,
-        crate::search::Source::Yts => Color::Green,
-        crate::search::Source::X1337 => Color::Yellow,
-    }
-}
-
-fn render_home(f: &mut Frame, app: &mut App) {
-    let rows = Layout::vertical([
-        Constraint::Length(1), // top bar
-        Constraint::Length(1), // filter tabs
-        Constraint::Min(0),    // sidebar + table
-        Constraint::Length(1), // keybar
-    ])
-    .split(f.area());
-
-    render_topbar(f, app, rows[0]);
-    render_filter_tabs(f, app, rows[1]);
-
-    let main = Layout::horizontal([Constraint::Length(18), Constraint::Min(0)]).split(rows[2]);
-    render_sidebar(f, app, main[0]);
-    render_table(f, app, main[1]);
-
-    render_keybar(f, rows[3], HOME_KEYS);
-}
-
-fn render_topbar(f: &mut Frame, app: &App, area: Rect) {
+/// The top status strip: brand mark, global transfer rates, swarm health.
+fn render_header(f: &mut Frame, app: &App, area: Rect) {
     let g = &app.global;
     let dht = g
         .dht_nodes
@@ -147,74 +45,125 @@ fn render_topbar(f: &mut Frame, app: &App, area: Rect) {
         .unwrap_or_else(|| "—".into());
     let line = Line::from(vec![
         Span::styled(
-            " seeder ",
-            Style::new().fg(Color::Black).bg(Color::Cyan).bold(),
+            " ● seeder ",
+            Style::new().fg(theme::ACCENT).add_modifier(Modifier::BOLD),
         ),
         Span::raw("  "),
         Span::styled(
             format!("↓ {}/s", human_bytes(g.down_bps)),
-            Style::new().fg(Color::Green),
+            Style::new().fg(theme::BLUE),
         ),
         Span::raw("  "),
         Span::styled(
             format!("↑ {}/s", human_bytes(g.up_bps)),
-            Style::new().fg(Color::Magenta),
+            Style::new().fg(theme::PINK),
         ),
-        Span::raw(format!("   DHT: {dht}   torrents: {}", g.num_torrents)),
-        Span::raw("   "),
+        Span::styled(
+            format!("    DHT {dht}   torrents {}   ", g.num_torrents),
+            Style::new().fg(theme::MUTED),
+        ),
         nat_span(app),
-        Span::raw(format!(
-            "   ↕ {} / {} ({})",
-            human_bytes(g.all_time_downloaded),
-            human_bytes(g.all_time_uploaded),
-            ratio(g.all_time_downloaded, g.all_time_uploaded),
-        )),
+        Span::styled(
+            format!(
+                "    ↕ {} / {} · {}",
+                human_bytes(g.all_time_downloaded),
+                human_bytes(g.all_time_uploaded),
+                ratio(g.all_time_downloaded, g.all_time_uploaded),
+            ),
+            Style::new().fg(theme::FAINT),
+        ),
     ]);
     f.render_widget(Paragraph::new(line), area);
 }
 
-/// A colored "NAT: <verdict>" span reflecting reachability.
+/// The top-level navigation tabs (Library / Explore).
+fn render_nav(f: &mut Frame, app: &mut App, area: Rect) {
+    let active_label = app.view.nav_label();
+    let mut x = area.x + 1;
+    for section in View::SECTIONS {
+        let label = format!(" {} ", section.nav_label());
+        let w = label.chars().count() as u16;
+        if x + w > area.right() {
+            break;
+        }
+        let active = section.nav_label() == active_label;
+        let style = if active {
+            theme::chip(theme::ACCENT)
+        } else {
+            Style::new().fg(theme::MUTED)
+        };
+        let rect = Rect {
+            x,
+            y: area.y,
+            width: w,
+            height: 1,
+        };
+        f.render_widget(Paragraph::new(Span::styled(label, style)), rect);
+        app.hot.nav.push((rect, section));
+        x += w + 2;
+    }
+}
+
+/// A colored reachability verdict for the header.
 fn nat_span(app: &App) -> Span<'static> {
     match &app.nat {
-        None => Span::styled("NAT: …", Style::new().fg(Color::DarkGray)),
+        None => Span::styled("NAT …", Style::new().fg(theme::FAINT)),
         Some(nat) => {
             let (text, color) = match nat.reachability {
-                Reachability::Reachable => ("NAT: ✓ reachable", Color::Green),
-                Reachability::Cgnat => ("NAT: ⚠ CGNAT", Color::Yellow),
-                Reachability::Unknown => ("NAT: ? unknown", Color::Gray),
+                Reachability::Reachable => ("NAT ✓", theme::GREEN),
+                Reachability::Cgnat => ("NAT ⚠ CGNAT", theme::YELLOW),
+                Reachability::Unknown => ("NAT ?", theme::MUTED),
             };
             Span::styled(text, Style::new().fg(color))
         }
     }
 }
 
-fn render_filter_tabs(f: &mut Frame, app: &mut App, area: Rect) {
-    let mut x = area.x;
-    for filter in Filter::ALL {
-        let label = format!(" {} ", filter.label());
-        let w = label.chars().count() as u16;
-        let rect = Rect {
-            x,
-            y: area.y,
-            width: w.min(area.right().saturating_sub(x)),
-            height: 1,
-        };
-        let style = if app.filter == filter {
-            Style::new().fg(Color::Black).bg(Color::Cyan).bold()
-        } else {
-            Style::new().fg(Color::Gray)
-        };
-        f.render_widget(Paragraph::new(Span::styled(label, style)), rect);
-        app.hot.filters.push((rect, filter));
-        x = x.saturating_add(w + 1);
-        if x >= area.right() {
-            break;
+fn render_keybar(f: &mut Frame, area: Rect, keys: &[(&str, &str)]) {
+    let mut spans = Vec::new();
+    for (i, (k, label)) in keys.iter().enumerate() {
+        if i > 0 {
+            spans.push(Span::styled("   ", Style::new().fg(theme::FAINT)));
         }
+        spans.push(Span::styled(
+            format!(" {k} "),
+            Style::new()
+                .fg(theme::TEXT)
+                .bg(theme::SEL_BG)
+                .add_modifier(Modifier::BOLD),
+        ));
+        spans.push(Span::styled(
+            format!(" {label}"),
+            Style::new().fg(theme::MUTED),
+        ));
     }
+    f.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+// ── Library (Home) ──────────────────────────────────────────────────────────
+
+fn render_home(f: &mut Frame, app: &mut App) {
+    let rows = Layout::vertical([
+        Constraint::Length(1), // header
+        Constraint::Length(1), // nav
+        Constraint::Length(1), // spacer
+        Constraint::Min(0),    // sidebar + table
+        Constraint::Length(1), // keybar
+    ])
+    .split(f.area());
+
+    render_header(f, app, rows[0]);
+    render_nav(f, app, rows[1]);
+
+    let main = Layout::horizontal([Constraint::Length(20), Constraint::Min(0)]).split(rows[3]);
+    render_sidebar(f, app, main[0]);
+    render_table(f, app, main[1]);
+
+    render_keybar(f, rows[4], HOME_KEYS);
 }
 
 fn render_sidebar(f: &mut Frame, app: &mut App, area: Rect) {
-    let block = Block::new().borders(Borders::RIGHT).title("Filters");
+    let block = theme::titled_panel("Filters", false);
     let inner = block.inner(area);
     f.render_widget(block, area);
 
@@ -235,19 +184,25 @@ fn render_sidebar(f: &mut Frame, app: &mut App, area: Rect) {
             height: 1,
         };
         let selected = app.filter == *filter;
-        let style = if selected {
-            Style::new().fg(Color::Cyan).bold()
+        let (mark, style) = if selected {
+            (
+                "▌",
+                Style::new().fg(theme::ACCENT).add_modifier(Modifier::BOLD),
+            )
         } else {
-            Style::new().fg(Color::Gray)
+            (" ", Style::new().fg(theme::MUTED))
         };
-        let line = format!("{:<11}{:>3}", filter.label(), count);
-        f.render_widget(Paragraph::new(Span::styled(line, style)), rect);
+        let line = Line::from(vec![
+            Span::styled(mark, Style::new().fg(theme::ACCENT)),
+            Span::styled(format!(" {:<10}", filter.label()), style),
+            Span::styled(format!("{count:>3}"), Style::new().fg(theme::FAINT)),
+        ]);
+        f.render_widget(Paragraph::new(line), rect);
         app.hot.filters.push((rect, *filter));
     }
 }
 
-/// Mirror of `Filter::matches` for the sidebar counts (kept here to avoid
-/// exposing the private method; small and stable).
+/// Mirror of `Filter::matches` for the sidebar counts.
 fn filter_matches(filter: Filter, t: &TorrentSummary) -> bool {
     match filter {
         Filter::All => true,
@@ -272,23 +227,37 @@ const COLUMNS: [(&str, SortKey, u16); 6] = [
 /// flexible Name column. Keep in sync with `COLUMNS` and the `widths` below.
 fn fixed_cols_width() -> u16 {
     let fixed: u16 = COLUMNS.iter().map(|(_, _, w)| *w).sum();
-    // ratatui draws one space between columns.
     fixed + (COLUMNS.len() as u16 - 1)
 }
 
 fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
+    let block = theme::titled_panel("Downloads", false);
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+
     let indices = app.filtered_indices();
+
+    if indices.is_empty() {
+        let hint = if app.torrents.is_empty() {
+            "No torrents yet — press  a  to add a magnet, or  Tab  to Explore."
+        } else {
+            "Nothing matches this filter."
+        };
+        render_center_hint(f, inner, hint);
+        return;
+    }
 
     // Header with sort indicator; record per-cell rects for click-to-sort.
     let mut header_cells = Vec::new();
-    let mut x = area.x;
+    let mut x = inner.x;
     for (label, key, w) in COLUMNS {
         let width = if w == 0 {
-            area.width.saturating_sub(fixed_cols_width())
+            inner.width.saturating_sub(fixed_cols_width())
         } else {
             w
         };
-        let arrow = if app.sort == key {
+        let active = app.sort == key;
+        let arrow = if active {
             if app.sort_desc {
                 " ↓"
             } else {
@@ -297,10 +266,15 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
         } else {
             ""
         };
-        header_cells.push(Cell::from(format!("{label}{arrow}")).style(Style::new().bold()));
+        let style = if active {
+            Style::new().fg(theme::ACCENT).add_modifier(Modifier::BOLD)
+        } else {
+            Style::new().fg(theme::MUTED).add_modifier(Modifier::BOLD)
+        };
+        header_cells.push(Cell::from(format!("{label}{arrow}")).style(style));
         let rect = Rect {
             x,
-            y: area.y,
+            y: inner.y,
             width,
             height: 1,
         };
@@ -313,48 +287,58 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
         .enumerate()
         .map(|(display_idx, &i)| {
             let t = &app.torrents[i];
-            let color = state_color(t.state);
-            let bar = format!(
-                "{} {:>3.0}%",
-                progress_bar(t.progress, 8),
-                t.progress * 100.0
-            );
+            let color = theme::state_color(t.state);
+            let bar = Line::from(vec![
+                Span::styled(progress_bar_fine(t.progress, 8), Style::new().fg(color)),
+                Span::styled(
+                    format!(" {:>3.0}%", t.progress * 100.0),
+                    Style::new().fg(theme::MUTED),
+                ),
+            ]);
 
-            // Down: rate while downloading, otherwise the lifecycle state so the
-            // row never reads blank (e.g. "Seeding", "Paused").
+            // Down: rate while downloading, otherwise a state pill so the row
+            // never reads blank.
             let down_cell = if t.down_bps > 0 {
                 Cell::from(format!("↓ {}/s", human_bytes(t.down_bps)))
-                    .style(Style::new().fg(Color::Blue))
+                    .style(Style::new().fg(theme::BLUE))
             } else {
-                Cell::from(format!("{:?}", t.state)).style(Style::new().fg(color))
+                Cell::from(Line::from(vec![
+                    theme::state_dot(t.state),
+                    Span::styled(format!(" {:?}", t.state), Style::new().fg(color)),
+                ]))
             };
 
-            // Up: ALWAYS show the current upload rate plus a recent-activity
-            // sparkline, so an actively-seeding torrent visibly uploads rather
-            // than looking idle. Magenta when live, dim when quiet.
-            let up_text = format!(
-                "↑ {}/s {}",
-                human_bytes(t.up_bps),
-                sparkline(&app.up_samples(t.id))
-            );
-            let up_cell = Cell::from(up_text).style(if t.up_bps > 0 {
-                Style::new().fg(Color::Magenta)
-            } else {
-                Style::new().fg(Color::DarkGray)
-            });
+            // Up: live upload rate + recent-activity sparkline.
+            let up_cell = Cell::from(Line::from(vec![
+                Span::styled(
+                    format!("↑ {}/s ", human_bytes(t.up_bps)),
+                    if t.up_bps > 0 {
+                        Style::new().fg(theme::PINK)
+                    } else {
+                        Style::new().fg(theme::FAINT)
+                    },
+                ),
+                Span::styled(
+                    sparkline(&app.up_samples(t.id)),
+                    Style::new().fg(if t.up_bps > 0 {
+                        theme::PINK
+                    } else {
+                        theme::FAINT
+                    }),
+                ),
+            ]));
 
             let row = Row::new(vec![
-                Cell::from(t.name.clone()),
-                Cell::from(human_bytes(t.size_bytes)),
-                Cell::from(bar).style(Style::new().fg(color)),
+                Cell::from(t.name.clone()).style(Style::new().fg(theme::TEXT)),
+                Cell::from(human_bytes(t.size_bytes)).style(Style::new().fg(theme::MUTED)),
+                Cell::from(bar),
                 down_cell,
                 up_cell,
-                Cell::from(ratio(t.downloaded_bytes, t.uploaded_bytes)),
+                Cell::from(ratio(t.downloaded_bytes, t.uploaded_bytes))
+                    .style(Style::new().fg(theme::MUTED)),
             ]);
-            // Subtle hover tint; the brighter selection highlight (below) wins
-            // when the hovered row is also the selected one.
             if app.hovered == Some(display_idx) {
-                row.style(Style::new().bg(Color::Indexed(237)))
+                row.style(Style::new().bg(theme::HOVER_BG))
             } else {
                 row
             }
@@ -370,23 +354,243 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
         Constraint::Length(7),
     ];
     let table = Table::new(rows, widths)
-        .header(Row::new(header_cells))
-        .row_highlight_style(
-            Style::new()
-                .bg(Color::DarkGray)
-                .add_modifier(Modifier::BOLD),
-        )
-        .highlight_symbol("▸ ");
+        .header(Row::new(header_cells).bottom_margin(1))
+        .row_highlight_style(theme::selection())
+        .highlight_symbol(Span::styled("▌ ", Style::new().fg(theme::ACCENT)));
 
-    f.render_stateful_widget(table, area, &mut app.table);
+    // Reserve the header (+ its bottom margin) so the body starts two rows down.
+    let body = Rect {
+        y: inner.y,
+        height: inner.height,
+        ..inner
+    };
+    f.render_stateful_widget(table, body, &mut app.table);
 
-    // Body area for row hit-testing (first data row is one below the header).
-    app.hot.table_area = Some(area);
-    app.hot.table_rows_y0 = area.y + 1;
+    app.hot.table_area = Some(inner);
+    app.hot.table_rows_y0 = inner.y + 2; // header row + 1-row bottom margin
 }
+
+// ── Explore ─────────────────────────────────────────────────────────────────
+
+fn render_explore(f: &mut Frame, app: &mut App) {
+    let rows = Layout::vertical([
+        Constraint::Length(1), // header
+        Constraint::Length(1), // nav
+        Constraint::Length(1), // avenue tabs
+        Constraint::Length(1), // search / status line
+        Constraint::Min(0),    // rail + results
+        Constraint::Length(1), // keybar
+    ])
+    .split(f.area());
+
+    render_header(f, app, rows[0]);
+    render_nav(f, app, rows[1]);
+    render_explore_avenues(f, app, rows[2]);
+    render_explore_statusline(f, app, rows[3]);
+
+    let main = Layout::horizontal([Constraint::Length(22), Constraint::Min(0)]).split(rows[4]);
+    render_feed_rail(f, app, main[0]);
+    render_results(f, app, main[1]);
+
+    let keys = match app.explore.focus {
+        ExploreFocus::Search => EXPLORE_SEARCH_KEYS,
+        ExploreFocus::Rail => EXPLORE_RAIL_KEYS,
+        ExploreFocus::Results => EXPLORE_RESULTS_KEYS,
+    };
+    render_keybar(f, rows[5], keys);
+}
+
+fn render_explore_avenues(f: &mut Frame, app: &mut App, area: Rect) {
+    let mut x = area.x + 1;
+    for (idx, source) in AVENUES.iter().enumerate() {
+        let active = app.explore.avenue == idx;
+        let label = format!(" {} ", source.label());
+        let w = label.chars().count() as u16;
+        if x + w > area.right() {
+            break;
+        }
+        let style = if active {
+            theme::chip(theme::source_color(*source))
+        } else {
+            Style::new().fg(theme::MUTED)
+        };
+        let rect = Rect {
+            x,
+            y: area.y,
+            width: w,
+            height: 1,
+        };
+        f.render_widget(Paragraph::new(Span::styled(label, style)), rect);
+        app.hot.explore_avenues.push((rect, idx));
+        x += w + 2;
+    }
+}
+
+/// The search box (when focused) or the current browse context + result count.
+fn render_explore_statusline(f: &mut Frame, app: &App, area: Rect) {
+    let line = if app.explore.focus == ExploreFocus::Search {
+        Line::from(vec![
+            Span::styled(
+                format!("  search {}: ", app.explore.source().label()),
+                Style::new().fg(theme::ACCENT).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(app.explore.query.clone(), Style::new().fg(theme::TEXT)),
+            Span::styled("▏", Style::new().fg(theme::ACCENT)),
+        ])
+    } else {
+        let context = match &app.explore.searching {
+            Some(q) => format!("“{q}”"),
+            None => app
+                .explore
+                .feeds()
+                .get(app.explore.feed)
+                .map(|fd| fd.label.to_string())
+                .unwrap_or_default(),
+        };
+        let status_color = if app.explore.busy {
+            theme::YELLOW
+        } else {
+            theme::FAINT
+        };
+        Line::from(vec![
+            Span::styled(
+                format!("  {context}"),
+                Style::new().fg(theme::MUTED).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("   ·   ", Style::new().fg(theme::FAINT)),
+            Span::styled(app.explore.status.clone(), Style::new().fg(status_color)),
+        ])
+    };
+    f.render_widget(Paragraph::new(line), area);
+}
+
+fn render_feed_rail(f: &mut Frame, app: &mut App, area: Rect) {
+    let focused = app.explore.focus == ExploreFocus::Rail;
+    let block = theme::titled_panel("Browse", focused);
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+
+    let feeds = app.explore.feeds();
+    let rows = inner.height as usize;
+    if rows == 0 || feeds.is_empty() {
+        return;
+    }
+
+    // Scroll so the rail cursor stays visible (the TPB tree is taller than the
+    // pane). Anchor a small margin above the cursor for context.
+    let cursor = app.explore.rail.min(feeds.len() - 1);
+    let offset = cursor.saturating_sub(rows.saturating_sub(2)).min(
+        feeds.len().saturating_sub(rows),
+    );
+
+    for (row, (i, feed)) in feeds.iter().enumerate().skip(offset).take(rows).enumerate() {
+        let rect = Rect {
+            x: inner.x,
+            y: inner.y + row as u16,
+            width: inner.width,
+            height: 1,
+        };
+        let loaded = i == app.explore.feed && app.explore.searching.is_none();
+        let is_cursor = focused && i == cursor;
+        let style = if is_cursor {
+            theme::selection()
+        } else if loaded {
+            Style::new().fg(theme::ACCENT).add_modifier(Modifier::BOLD)
+        } else if feed.section {
+            Style::new().fg(theme::TEXT).add_modifier(Modifier::BOLD)
+        } else {
+            Style::new().fg(theme::MUTED)
+        };
+        // Indent subcategories; mark the loaded feed.
+        let mark = if loaded { "▸" } else { " " };
+        let pad = if feed.indent > 0 { "  " } else { "" };
+        f.render_widget(
+            Paragraph::new(Span::styled(format!("{mark}{pad} {}", feed.label), style)),
+            rect,
+        );
+        app.hot.explore_feeds.push((rect, i));
+    }
+
+    // A faint scrollbar hint when the list overflows.
+    if feeds.len() > rows {
+        let bar_x = inner.right().saturating_sub(1);
+        let track_h = inner.height;
+        let thumb = ((cursor * track_h as usize) / feeds.len()) as u16;
+        f.render_widget(
+            Paragraph::new(Span::styled("█", Style::new().fg(theme::FAINT))),
+            Rect {
+                x: bar_x,
+                y: inner.y + thumb.min(track_h.saturating_sub(1)),
+                width: 1,
+                height: 1,
+            },
+        );
+    }
+}
+
+fn render_results(f: &mut Frame, app: &mut App, area: Rect) {
+    let focused = app.explore.focus == ExploreFocus::Results;
+    let title = format!("{} results", app.explore.source().label());
+    let block = theme::titled_panel(&title, focused);
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+
+    if app.explore.hits.is_empty() {
+        let msg = if app.explore.busy {
+            "loading…".to_string()
+        } else if app.explore.status.is_empty() {
+            "Press  /  to search, or pick a feed on the left.".to_string()
+        } else {
+            app.explore.status.clone()
+        };
+        render_center_hint(f, inner, &msg);
+        return;
+    }
+
+    let rows: Vec<Row> = app
+        .explore
+        .hits
+        .iter()
+        .map(|h| {
+            Row::new(vec![
+                Cell::from(h.name.clone()).style(Style::new().fg(theme::TEXT)),
+                Cell::from(h.info.clone().unwrap_or_default())
+                    .style(Style::new().fg(theme::FAINT)),
+                Cell::from(format!("↑ {}", h.seeders)).style(Style::new().fg(theme::GREEN)),
+                Cell::from(format!("↓ {}", h.leechers)).style(Style::new().fg(theme::MUTED)),
+                Cell::from(h.size.clone()).style(Style::new().fg(theme::MUTED)),
+            ])
+        })
+        .collect();
+
+    let widths = [
+        Constraint::Min(20),
+        Constraint::Length(14),
+        Constraint::Length(9),
+        Constraint::Length(8),
+        Constraint::Length(11),
+    ];
+    let table = Table::new(rows, widths)
+        .header(
+            Row::new(["Name", "", "Seeds", "Leech", "Size"])
+                .style(Style::new().fg(theme::MUTED).add_modifier(Modifier::BOLD))
+                .bottom_margin(1),
+        )
+        .row_highlight_style(theme::selection())
+        .highlight_symbol(Span::styled("▌ ", Style::new().fg(theme::ACCENT)));
+
+    f.render_stateful_widget(table, inner, &mut app.explore.table);
+
+    app.hot.table_area = Some(inner);
+    app.hot.table_rows_y0 = inner.y + 2;
+}
+
+// ── Detail ──────────────────────────────────────────────────────────────────
 
 fn render_detail(f: &mut Frame, app: &mut App) {
     let rows = Layout::vertical([
+        Constraint::Length(1), // header
+        Constraint::Length(1), // nav
         Constraint::Length(1), // title
         Constraint::Length(1), // tabs
         Constraint::Min(0),    // body
@@ -394,35 +598,38 @@ fn render_detail(f: &mut Frame, app: &mut App) {
     ])
     .split(f.area());
 
+    render_header(f, app, rows[0]);
+    render_nav(f, app, rows[1]);
+
     let title = app
         .detail
         .as_ref()
-        .map(|d| format!(" {} ", d.summary.name))
-        .unwrap_or_else(|| " (loading…) ".into());
+        .map(|d| d.summary.name.clone())
+        .unwrap_or_else(|| "(loading…)".into());
     f.render_widget(
-        Paragraph::new(Span::styled(
-            title,
-            Style::new().fg(Color::Black).bg(Color::Cyan).bold(),
-        )),
-        rows[0],
+        Paragraph::new(Line::from(vec![
+            Span::styled("  ", Style::new()),
+            Span::styled(title, Style::new().fg(theme::ACCENT).add_modifier(Modifier::BOLD)),
+        ])),
+        rows[2],
     );
 
-    render_detail_tabs(f, app, rows[1]);
+    render_detail_tabs(f, app, rows[3]);
 
     match app.detail_tab {
-        DetailTab::Overview => render_overview(f, app, rows[2]),
-        DetailTab::Files => render_files(f, app, rows[2]),
-        DetailTab::Peers => render_peers(f, app, rows[2]),
+        DetailTab::Overview => render_overview(f, app, rows[4]),
+        DetailTab::Files => render_files(f, app, rows[4]),
+        DetailTab::Peers => render_peers(f, app, rows[4]),
         DetailTab::Trackers => {
-            render_placeholder(f, rows[2], "Trackers", "tracker list is not surfaced yet")
+            render_placeholder(f, rows[4], "Trackers", "tracker list is not surfaced yet")
         }
     }
 
-    render_keybar(f, rows[3], DETAIL_KEYS);
+    render_keybar(f, rows[5], DETAIL_KEYS);
 }
 
 fn render_detail_tabs(f: &mut Frame, app: &mut App, area: Rect) {
-    let mut x = area.x;
+    let mut x = area.x + 1;
     for tab in DetailTab::ALL {
         let label = format!(" {} ", tab.label());
         let w = label.chars().count() as u16;
@@ -433,13 +640,13 @@ fn render_detail_tabs(f: &mut Frame, app: &mut App, area: Rect) {
             height: 1,
         };
         let style = if app.detail_tab == tab {
-            Style::new().fg(Color::Black).bg(Color::Cyan).bold()
+            theme::chip(theme::ACCENT)
         } else {
-            Style::new().fg(Color::Gray)
+            Style::new().fg(theme::MUTED)
         };
         f.render_widget(Paragraph::new(Span::styled(label, style)), rect);
         app.hot.detail_tabs.push((rect, tab));
-        x = x.saturating_add(w + 1);
+        x = x.saturating_add(w + 2);
     }
 }
 
@@ -448,13 +655,17 @@ fn render_overview(f: &mut Frame, app: &App, area: Rect) {
         return;
     };
     let s = &d.summary;
-    let parts = Layout::vertical([Constraint::Length(2), Constraint::Min(0)]).split(area);
+    let block = theme::panel(false);
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+
+    let parts = Layout::vertical([Constraint::Length(2), Constraint::Min(0)]).split(inner);
 
     let gauge = Gauge::default()
-        .gauge_style(Style::new().fg(state_color(s.state)))
+        .gauge_style(Style::new().fg(theme::state_color(s.state)).bg(theme::TRACK))
         .ratio(s.progress.clamp(0.0, 1.0))
         .label(format!("{:.1}%", s.progress * 100.0))
-        .block(Block::new().borders(Borders::BOTTOM));
+        .block(Block::new().borders(Borders::BOTTOM).border_style(Style::new().fg(theme::FAINT)));
     f.render_widget(gauge, parts[0]);
 
     let lines = vec![
@@ -479,15 +690,22 @@ fn render_overview(f: &mut Frame, app: &App, area: Rect) {
         kv("eta", human_eta(s.eta_secs)),
         kv("magnet", d.magnet.clone()),
     ];
-    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), parts[1]);
+    f.render_widget(
+        Paragraph::new(lines).wrap(Wrap { trim: true }),
+        parts[1],
+    );
 }
 
 fn render_files(f: &mut Frame, app: &App, area: Rect) {
     let Some(d) = &app.detail else {
         return;
     };
+    let block = theme::titled_panel("Files", false);
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+
     if d.files.is_empty() {
-        render_placeholder(f, area, "Files", "no file metadata yet");
+        render_center_hint(f, inner, "no file metadata yet");
         return;
     }
     let rows: Vec<Row> = d
@@ -499,11 +717,15 @@ fn render_files(f: &mut Frame, app: &App, area: Rect) {
             } else {
                 0.0
             };
+            let bar = Line::from(vec![
+                Span::styled(progress_bar_fine(frac, 8), Style::new().fg(theme::GREEN)),
+                Span::styled(format!(" {:>3.0}%", frac * 100.0), Style::new().fg(theme::MUTED)),
+            ]);
             Row::new(vec![
-                Cell::from(format!("{:>3}", file.index)),
-                Cell::from(format!("{} {:>3.0}%", progress_bar(frac, 8), frac * 100.0)),
-                Cell::from(human_bytes(file.size_bytes)),
-                Cell::from(file.path.clone()),
+                Cell::from(format!("{:>3}", file.index)).style(Style::new().fg(theme::FAINT)),
+                Cell::from(bar),
+                Cell::from(human_bytes(file.size_bytes)).style(Style::new().fg(theme::MUTED)),
+                Cell::from(file.path.clone()).style(Style::new().fg(theme::TEXT)),
             ])
         })
         .collect();
@@ -516,19 +738,17 @@ fn render_files(f: &mut Frame, app: &App, area: Rect) {
             Constraint::Min(10),
         ],
     )
-    .header(Row::new(["#", "Progress", "Size", "Path"]).style(Style::new().bold()))
-    .row_highlight_style(
-        Style::new()
-            .bg(Color::DarkGray)
-            .add_modifier(Modifier::BOLD),
+    .header(
+        Row::new(["#", "Progress", "Size", "Path"])
+            .style(Style::new().fg(theme::MUTED).add_modifier(Modifier::BOLD)),
     )
-    .highlight_symbol("▸ ");
+    .row_highlight_style(theme::selection())
+    .highlight_symbol(Span::styled("▌ ", Style::new().fg(theme::ACCENT)));
 
-    // Local selection state (clamped); `j/k` move it, `o/f` act on it.
     let sel = app.detail_file.min(d.files.len().saturating_sub(1));
     let mut state = ratatui::widgets::TableState::default();
     state.select(Some(sel));
-    f.render_stateful_widget(table, area, &mut state);
+    f.render_stateful_widget(table, inner, &mut state);
 }
 
 fn render_peers(f: &mut Frame, app: &App, area: Rect) {
@@ -546,55 +766,93 @@ fn render_peers(f: &mut Frame, app: &App, area: Rect) {
 }
 
 fn render_placeholder(f: &mut Frame, area: Rect, title: &str, body: &str) {
-    let block = Block::new().borders(Borders::ALL).title(title.to_string());
+    let block = theme::titled_panel(title, false);
     f.render_widget(
         Paragraph::new(body.to_string())
+            .style(Style::new().fg(theme::MUTED))
             .block(block)
             .wrap(Wrap { trim: true }),
         area,
     );
 }
 
-fn render_add_popup(f: &mut Frame, app: &App) {
-    let area = centered_rect(70, 3, f.area());
-    f.render_widget(Clear, area);
-    let buf = app.popup.as_deref().unwrap_or("");
-    let block = Block::new()
-        .borders(Borders::ALL)
-        .title(" Add magnet / URL / .torrent  (Enter to add, Esc to cancel) ")
-        .border_style(Style::new().fg(Color::Cyan));
-    let inner = block.inner(area);
-    f.render_widget(block, area);
-    f.render_widget(Paragraph::new(format!("{buf}▏")), inner);
-}
-
-fn render_keybar(f: &mut Frame, area: Rect, keys: &str) {
+/// Center a single dim hint line inside `area`.
+fn render_center_hint(f: &mut Frame, area: Rect, msg: &str) {
+    if area.height == 0 {
+        return;
+    }
+    let y = area.y + area.height / 2;
+    let rect = Rect {
+        x: area.x,
+        y,
+        width: area.width,
+        height: 1,
+    };
     f.render_widget(
-        Paragraph::new(Span::styled(keys, Style::new().fg(Color::DarkGray))),
-        area,
+        Paragraph::new(Span::styled(msg.to_string(), Style::new().fg(theme::MUTED)))
+            .alignment(Alignment::Center),
+        rect,
     );
 }
 
-const HOME_KEYS: &str =
-    " a add  / search  p pause  r remove  M magnet  o open  f reveal  s sort  Tab filter  Enter details  q quit ";
-const DETAIL_KEYS: &str =
-    " Tab switch tab  j/k file  p pause/resume  M magnet  o open  f reveal  Esc back  q quit ";
+fn render_add_popup(f: &mut Frame, app: &App) {
+    let area = centered_rect(72, 3, f.area());
+    f.render_widget(Clear, area);
+    let buf = app.popup.as_deref().unwrap_or("");
+    let block = theme::titled_panel("Add magnet · URL · .torrent", true);
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    f.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(buf.to_string(), Style::new().fg(theme::TEXT)),
+            Span::styled("▏", Style::new().fg(theme::ACCENT)),
+        ])),
+        inner,
+    );
+}
+
+// (key, description) pairs for the footer keybars.
+const HOME_KEYS: &[(&str, &str)] = &[
+    ("a", "add"),
+    ("Tab", "explore"),
+    ("Enter", "details"),
+    ("p", "pause"),
+    ("r", "remove"),
+    ("o", "open"),
+    ("s", "sort"),
+    ("q", "quit"),
+];
+const EXPLORE_RESULTS_KEYS: &[(&str, &str)] = &[
+    ("Enter", "add"),
+    ("/", "search"),
+    ("h", "feeds"),
+    ("[ ]", "avenue"),
+    ("Tab", "library"),
+    ("Esc", "back"),
+];
+const EXPLORE_RAIL_KEYS: &[(&str, &str)] = &[
+    ("j/k", "feed"),
+    ("Enter", "load"),
+    ("l", "results"),
+    ("/", "search"),
+    ("[ ]", "avenue"),
+];
+const EXPLORE_SEARCH_KEYS: &[(&str, &str)] =
+    &[("type", "query"), ("Enter", "search"), ("Esc", "cancel")];
+const DETAIL_KEYS: &[(&str, &str)] = &[
+    ("Tab", "tab"),
+    ("j/k", "file"),
+    ("p", "pause"),
+    ("o", "open"),
+    ("f", "reveal"),
+    ("Esc", "back"),
+];
 
 fn kv(key: &str, value: String) -> Line<'static> {
     Line::from(vec![
-        Span::styled(format!("{key:>12}  "), Style::new().fg(Color::Gray)),
-        Span::raw(value),
+        Span::styled(format!("{key:>12}  "), Style::new().fg(theme::FAINT)),
+        Span::styled(value, Style::new().fg(theme::TEXT)),
     ])
-}
-
-fn state_color(state: TorrentState) -> Color {
-    match state {
-        TorrentState::Downloading => Color::Blue,
-        TorrentState::Seeding => Color::Green,
-        TorrentState::Paused => Color::Gray,
-        TorrentState::Initializing => Color::Yellow,
-        TorrentState::Error => Color::Red,
-    }
 }
 
 /// A centered rect `width` columns wide and `height` rows tall.
@@ -638,9 +896,9 @@ mod tests {
         }
     }
 
-    /// Render one Home frame and flatten the cell buffer to a string.
-    fn render_home_text(app: &mut App) -> String {
-        let mut term = Terminal::new(TestBackend::new(150, 12)).unwrap();
+    /// Render one frame at a given size and flatten the cell buffer to a string.
+    fn render_text(app: &mut App, w: u16, h: u16) -> String {
+        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
         term.draw(|f| render(f, app)).unwrap();
         let buf = term.backend().buffer();
         let area = *buf.area();
@@ -659,7 +917,7 @@ mod tests {
         // Two polls so the upload-history ring has samples for the sparkline.
         app.set_torrents(vec![seeding_torrent()]);
         app.set_torrents(vec![seeding_torrent()]);
-        let text = render_home_text(&mut app);
+        let text = render_text(&mut app, 150, 14);
 
         assert!(text.contains("↑ Up"), "up-speed column header missing");
         assert!(text.contains("Ratio"), "ratio column header missing");
@@ -670,5 +928,21 @@ mod tests {
             text.chars().any(|c| sparks.contains(c)),
             "upload sparkline missing"
         );
+    }
+
+    #[test]
+    fn explore_renders_avenue_tabs_and_feeds() {
+        let mut app = App::new();
+        app.enter_explore(false);
+        let text = render_text(&mut app, 120, 18);
+        // Avenue tabs.
+        assert!(text.contains("TPB"), "TPB avenue tab missing");
+        assert!(text.contains("YTS"), "YTS avenue tab missing");
+        assert!(text.contains("1337x"), "1337x avenue tab missing");
+        // Default (TPB) feed rail labels.
+        assert!(text.contains("Recent"), "TPB feed 'Recent' missing");
+        assert!(text.contains("Movies"), "TPB feed 'Movies' missing");
+        // Nav shows both sections.
+        assert!(text.contains("Library") && text.contains("Explore"));
     }
 }

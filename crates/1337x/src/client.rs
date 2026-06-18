@@ -103,6 +103,26 @@ impl Client {
         Ok(model::parse_search_results(&html))
     }
 
+    /// Browse a "Top 100" listing — the site's curated leaderboards, which need
+    /// no search term. `category` is a section slug as used in the URL
+    /// (`"movies"`, `"television"`, `"games"`, `"music"`, `"applications"`,
+    /// `"anime"`, `"documentaries"`, `"other"`, `"xxx"`), or `None` for the
+    /// overall Top 100. These pages use the same `table-list` markup as search
+    /// results, so [`model::parse_search_results`] handles them too.
+    ///
+    /// Like every call here, this is Cloudflare-gated and returns
+    /// [`Error::CloudflareChallenge`] when intercepted.
+    pub async fn top100(&self, category: Option<&str>) -> Result<Vec<SearchResult>> {
+        let path = match category {
+            Some(cat) => format!("top-100-{cat}"),
+            None => "top-100".to_string(),
+        };
+        let html = self
+            .get_html(&format!("{}/{}", self.base_url, path))
+            .await?;
+        Ok(model::parse_search_results(&html))
+    }
+
     /// Fetch the magnet link for a search result by visiting its detail page.
     pub async fn magnet(&self, result: &SearchResult) -> Result<String> {
         self.magnet_at(&result.detail_path).await

@@ -78,34 +78,53 @@ share a file, the faster it gets.
 
 ## The TUI
 
-Run `seeder` with no arguments for a full-screen, mouse-and-keyboard interface:
+Run `seeder` with no arguments for a full-screen, mouse-and-keyboard interface.
+It has two top-level sections — **Library** and **Explore** — switched with
+`Tab` (or by clicking the nav tabs).
 
-- A **sortable table** of your torrents with live progress bars, and — because
-  this is a *sharing* tool — an always-visible **upload rate, a recent-activity
-  sparkline, and share ratio** per row, so a torrent that's actively seeding
-  reads as busy, not idle.
-- Filter **tabs + sidebar** (All / Downloading / Seeding / Completed / Paused)
-  with live counts.
-- A top bar with global up/down speed, DHT health, and your **NAT reachability**.
+**Library** — your downloads:
+
+- A **sortable table** with live progress bars, and — because this is a
+  *sharing* tool — an always-visible **upload rate, a recent-activity sparkline,
+  and share ratio** per row, so a torrent that's actively seeding reads as busy,
+  not idle.
+- A **sidebar** of status filters (All / Downloading / Seeding / Completed /
+  Paused) with live counts.
+- A status strip with global up/down speed, DHT health, and your **NAT
+  reachability**.
 - `Enter` opens a **detail inspector** (Overview / Files / Peers / Trackers).
-- Press **`/` to search across torrent indexers** (The Pirate Bay, YTS, 1337x)
-  in one go — pick a result and `Enter` adds it straight to your downloads.
-- Full mouse: click tabs, rows, and column headers to sort; scroll to navigate;
-  hover to highlight.
+
+**Explore** — browse and search torrent sources across three **avenues**
+(The Pirate Bay, YTS, 1337x), switched with `[` / `]` or `1` `2` `3`:
+
+- Each avenue opens a **browse feed** in the left rail. For TPB this is the
+  full category tree — six sections (Audio / Video / Applications / Games /
+  Porn / Other), each with its subcategories — plus a **Recent** stream, exactly
+  like the site's Browse menu. YTS lists the latest movies; 1337x shows its
+  Top-100 boards. Pick a feed with `j`/`k`, load it with `Enter`.
+- **Scroll to load more**: feeds that paginate (TPB Recent, YTS, 1337x search)
+  fetch and append the next page as you reach the bottom. A specific TPB
+  category is a single Top-100 list — apibay exposes no deeper pages for it.
+- Press **`/` to search** the active avenue; `Enter` on any result adds it
+  straight to your downloads (1337x magnets are resolved on demand).
+- A source that's down (an unreachable YTS, a Cloudflare-gated 1337x) shows as
+  `blocked`/`unreachable` and never sinks the rest of Explore.
+
+Full mouse throughout: click nav/avenue/feed tabs, rows, and column headers to
+sort; scroll to navigate; hover to highlight.
 
 | Key | Action | | Key | Action |
 |----|----|----|----|----|
-| `j` `k` / ↑ ↓ | move | | `o` | **open** the file/folder |
-| `Enter` | details | | `f` | reveal in file manager |
-| `a` | add a magnet | | `M` | copy magnet link |
-| `/` | **search indexers** | | `s` | cycle sort column |
-| `p` | pause / resume | | `Tab` | next filter |
+| `Tab` | switch Library ⇄ Explore | | `o` | **open** the file/folder |
+| `j` `k` / ↑ ↓ | move | | `f` | reveal in file manager |
+| `Enter` | details / add | | `M` | copy magnet link |
+| `a` | add a magnet | | `s` | cycle sort column |
+| `/` | **search the avenue** | | `[` `]` | switch avenue |
+| `p` | pause / resume | | `1`–`5` | pick status filter |
 | `r` | remove | | `q` | quit |
 
 In the detail **Files** tab, `j`/`k` pick a file and `o`/`f` open or reveal just
-that one. In **search** (`/`), type a query, `↓` into the results, and `Enter`
-adds the highlighted one (sources that are down — e.g. a Cloudflare-gated 1337x —
-just show as `blocked`/`unreachable` and don't sink the search).
+that one.
 
 ## Where are my files?
 
@@ -113,12 +132,13 @@ Two separate places:
 
 | What | Where (default) | Change it with |
 |------|-----------------|----------------|
-| **Downloaded content** (the actual files) | `~/Downloads/seeder/` | `seeder config set download_dir <path>` |
+| **Downloaded content** (the actual files) | your **Downloads** folder (`~/Downloads`, or the XDG download dir on Linux) | `seeder config set download_dir <path>` |
 | App state (config, stats, resume data, socket) | `~/.seeder/` | `$SEEDER_HOME` env var |
 
-So the bytes you download and seed live under `~/Downloads/seeder/`; everything
-*about* your torrents (KB-scale metadata, how the daemon remembers them across
-restarts) lives under `~/.seeder/`. In the TUI, press `o` on a torrent to open
+So the bytes you download and seed land in your Downloads folder (each torrent in
+its own subfolder, like a browser download); everything *about* your torrents
+(KB-scale metadata, how the daemon remembers them across restarts) lives under
+`~/.seeder/`. In the TUI, press `o` on a torrent to open
 its file, or `f` to reveal it in Finder / your file manager.
 
 ## Command reference
