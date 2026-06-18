@@ -105,8 +105,11 @@ It has two top-level sections — **Library** and **Explore** — switched with
 - **Scroll to load more**: feeds that paginate (TPB Recent, YTS, 1337x search)
   fetch and append the next page as you reach the bottom. A specific TPB
   category is a single Top-100 list — apibay exposes no deeper pages for it.
-- Press **`/` to search** the active avenue; `Enter` on any result adds it
-  straight to your downloads (1337x magnets are resolved on demand).
+- Press **`/` to search** the active avenue. Click a result to select it;
+  **double-click or `Enter`** opens its **info page** (source, size, seeders,
+  category, magnet) with a **Download** button — pressing `Enter`/`d` or clicking
+  it adds the torrent and the button turns into **✓ Added to library** (1337x
+  magnets are resolved on demand).
 - A source that's down (an unreachable YTS, a Cloudflare-gated 1337x) shows as
   `blocked`/`unreachable` and never sinks the rest of Explore.
 
@@ -117,7 +120,7 @@ sort; scroll to navigate; hover to highlight.
 |----|----|----|----|----|
 | `Tab` | switch Library ⇄ Explore | | `o` | **open** the file/folder |
 | `j` `k` / ↑ ↓ | move | | `f` | reveal in file manager |
-| `Enter` | details / add | | `M` | copy magnet link |
+| `Enter` | details / open result | | `M` | copy magnet link |
 | `a` | add a magnet | | `s` | cycle sort column |
 | `/` | **search the avenue** | | `[` `]` | switch avenue |
 | `p` | pause / resume | | `1`–`5` | pick status filter |

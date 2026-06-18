@@ -27,6 +27,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
         View::Home => render_home(f, app),
         View::Detail => render_detail(f, app),
         View::Explore => render_explore(f, app),
+        View::HitDetail => render_hit_detail(f, app),
     }
 
     if app.popup.is_some() {
@@ -650,6 +651,85 @@ fn draw_scrollbar(f: &mut Frame, area: Rect, offset: usize, total: usize, visibl
     }
 }
 
+// ── Hit detail (an Explore search result) ───────────────────────────────────
+
+fn render_hit_detail(f: &mut Frame, app: &mut App) {
+    let rows = Layout::vertical([
+        Constraint::Length(1), // header
+        Constraint::Length(1), // nav
+        Constraint::Length(1), // title
+        Constraint::Min(0),    // details
+        Constraint::Length(1), // keybar
+    ])
+    .split(f.area());
+
+    render_header(f, app, rows[0]);
+    render_nav(f, app, rows[1]);
+
+    let Some(hit) = app.explore.hits.get(app.explore.sel).cloned() else {
+        render_center_hint(f, rows[3], "no result selected");
+        render_keybar(f, rows[4], HIT_KEYS);
+        return;
+    };
+
+    // Title: source badge + name.
+    f.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::raw("  "),
+            Span::styled(
+                format!(" {} ", hit.source.label()),
+                theme::chip(theme::source_color(hit.source)),
+            ),
+            Span::raw("  "),
+            Span::styled(
+                hit.name.clone(),
+                Style::new().fg(theme::ACCENT).add_modifier(Modifier::BOLD),
+            ),
+        ])),
+        rows[2],
+    );
+
+    let block = theme::titled_panel("Details", false);
+    let inner = block.inner(rows[3]);
+    f.render_widget(block, rows[3]);
+
+    let body = Layout::vertical([Constraint::Min(0), Constraint::Length(2)]).split(inner);
+
+    let magnet = match &hit.magnet {
+        crate::search::Magnet::Ready(m) => m.clone(),
+        crate::search::Magnet::X1337 { .. } => "(resolved from 1337x on download)".to_string(),
+    };
+    let info = vec![
+        kv("source", hit.source.label().to_string()),
+        kv("name", hit.name.clone()),
+        kv("category", hit.info.clone().unwrap_or_else(|| "—".into())),
+        kv("size", hit.size.clone()),
+        kv("seeders", hit.seeders.to_string()),
+        kv("leechers", hit.leechers.to_string()),
+        kv("magnet", magnet),
+    ];
+    f.render_widget(Paragraph::new(info).wrap(Wrap { trim: true }), body[0]);
+
+    // Download button → flips to "Added to library" once added.
+    let added = app.explore.added.contains(&app.explore.sel);
+    let (label, style) = if added {
+        (" ✓ Added to library ", theme::chip(theme::GREEN))
+    } else {
+        (" ⤓  Download ", theme::chip(theme::ACCENT))
+    };
+    let bw = (label.chars().count() as u16).min(body[1].width);
+    let brect = Rect {
+        x: body[1].x,
+        y: body[1].y + 1,
+        width: bw,
+        height: 1,
+    };
+    f.render_widget(Paragraph::new(Span::styled(label, style)), brect);
+    app.hot.hit_download_button = Some(brect);
+
+    render_keybar(f, rows[4], if added { HIT_ADDED_KEYS } else { HIT_KEYS });
+}
+
 // ── Detail ──────────────────────────────────────────────────────────────────
 
 fn render_detail(f: &mut Frame, app: &mut App) {
@@ -888,7 +968,7 @@ const HOME_KEYS: &[(&str, &str)] = &[
     ("q", "quit"),
 ];
 const EXPLORE_RESULTS_KEYS: &[(&str, &str)] = &[
-    ("Enter", "add"),
+    ("Enter", "open"),
     ("/", "search"),
     ("h", "feeds"),
     ("[ ]", "avenue"),
@@ -904,6 +984,17 @@ const EXPLORE_RAIL_KEYS: &[(&str, &str)] = &[
 ];
 const EXPLORE_SEARCH_KEYS: &[(&str, &str)] =
     &[("type", "query"), ("Enter", "search"), ("Esc", "cancel")];
+const HIT_KEYS: &[(&str, &str)] = &[
+    ("Enter", "download"),
+    ("d", "download"),
+    ("Esc", "back"),
+    ("q", "quit"),
+];
+const HIT_ADDED_KEYS: &[(&str, &str)] = &[
+    ("Esc", "back to results"),
+    ("Tab", "library"),
+    ("q", "quit"),
+];
 const DETAIL_KEYS: &[(&str, &str)] = &[
     ("Tab", "tab"),
     ("j/k", "file"),

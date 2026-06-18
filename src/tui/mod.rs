@@ -171,7 +171,10 @@ async fn exec_action(
                     })
                     .await
                 {
-                    Ok(_) => app.set_status(format!("added: {}", hit.name)),
+                    Ok(_) => {
+                        app.explore.added.insert(i);
+                        app.set_status(format!("added: {}", hit.name));
+                    }
                     Err(e) => app.set_status(format!("add failed: {e:#}")),
                 },
                 Err(e) => app.set_status(format!("couldn't get magnet: {e:#}")),

@@ -6,7 +6,7 @@
 //! the [`crate::client::DaemonClient`] and feeds fresh data back in. Keeping IO
 //! out of `App` makes the reducer testable.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Instant;
 
 use ratatui::widgets::TableState;
@@ -16,12 +16,14 @@ use crate::protocol::{GlobalStats, TorrentInfo, TorrentState, TorrentSummary};
 use crate::search::{Hit, Outcome, Source};
 
 /// Which top-level screen is showing. `Home` is the download library; `Explore`
-/// browses/searches torrent sources; `Detail` is the per-torrent inspector.
+/// browses/searches torrent sources; `Detail` is the per-torrent inspector;
+/// `HitDetail` is the info page for an Explore search result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
     Home,
     Detail,
     Explore,
+    HitDetail,
 }
 
 impl View {
@@ -32,7 +34,7 @@ impl View {
     pub fn nav_label(self) -> &'static str {
         match self {
             View::Home | View::Detail => "Library",
-            View::Explore => "Explore",
+            View::Explore | View::HitDetail => "Explore",
         }
     }
 }
@@ -92,6 +94,10 @@ pub struct ExploreState {
     pub page: u32,
     /// Whether another page is likely available (drives load-more-on-scroll).
     pub more: bool,
+    /// Indices of results already added to the library this result-set (drives
+    /// the hit-detail "Download" → "Added to library" toggle). Cleared on every
+    /// fresh load/search.
+    pub added: HashSet<usize>,
 }
 
 impl ExploreState {
@@ -305,6 +311,8 @@ pub struct HotZones {
     pub explore_feeds: Vec<(ratatui::layout::Rect, usize)>,
     /// The Explore feed-rail inner area, for routing the wheel to the rail.
     pub explore_rail_area: Option<ratatui::layout::Rect>,
+    /// The hit-detail Download button.
+    pub hit_download_button: Option<ratatui::layout::Rect>,
 }
 
 pub struct App {
@@ -517,6 +525,7 @@ impl App {
             View::Home => self.on_key_home(key),
             View::Detail => self.on_key_detail(key),
             View::Explore => self.on_key_explore(key),
+            View::HitDetail => self.on_key_hit_detail(key),
         }
     }
 
@@ -702,6 +711,7 @@ impl App {
         self.explore.epoch += 1;
         self.explore.page = 0;
         self.explore.more = false;
+        self.explore.added.clear();
         self.explore.status = "loading…".into();
         Action::Browse {
             epoch: self.explore.epoch,
@@ -784,6 +794,7 @@ impl App {
                 self.explore.epoch += 1;
                 self.explore.page = 0;
                 self.explore.more = false;
+                self.explore.added.clear();
                 self.explore.status = format!("searching “{q}” …");
                 return Action::ExploreSearch {
                     epoch: self.explore.epoch,
@@ -852,8 +863,38 @@ impl App {
             KeyCode::Char(c @ '1'..='3') => {
                 return self.explore_set_avenue(c as usize - '1' as usize)
             }
-            KeyCode::Enter if self.explore.sel < self.explore.hits.len() => {
-                return Action::AddHit(self.explore.sel)
+            // Enter opens the result's info page (no longer adds directly).
+            KeyCode::Enter => self.open_hit_detail(),
+            _ => {}
+        }
+        Action::None
+    }
+
+    /// Open the info page for the highlighted result, if any.
+    fn open_hit_detail(&mut self) {
+        if self.explore.sel < self.explore.hits.len() {
+            self.view = View::HitDetail;
+        }
+    }
+
+    /// The hit-detail info page: a Download button (→ "Added to library") plus
+    /// back/quit.
+    fn on_key_hit_detail(&mut self, key: KeyEvent) -> Action {
+        if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            return Action::Quit;
+        }
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('h') | KeyCode::Backspace | KeyCode::Left => {
+                self.view = View::Explore;
+            }
+            KeyCode::Tab | KeyCode::BackTab => self.view = View::Home,
+            KeyCode::Char('q') => return Action::Quit,
+            // Download — only while not already added.
+            KeyCode::Enter | KeyCode::Char('d') => {
+                let sel = self.explore.sel;
+                if sel < self.explore.hits.len() && !self.explore.added.contains(&sel) {
+                    return Action::AddHit(sel);
+                }
             }
             _ => {}
         }
@@ -1017,6 +1058,11 @@ impl App {
         for (rect, target) in self.hot.nav.clone() {
             if rect.contains(pos) {
                 return match target {
+                    // From the hit-detail page, the Explore tab just steps back.
+                    View::Explore if self.view == View::HitDetail => {
+                        self.view = View::Explore;
+                        Action::None
+                    }
                     View::Explore if self.view != View::Explore => self.enter_explore(false),
                     View::Explore => Action::None,
                     _ => {
@@ -1025,6 +1071,19 @@ impl App {
                     }
                 };
             }
+        }
+
+        // Hit-detail page: the Download button.
+        if self.view == View::HitDetail {
+            if let Some(rect) = self.hot.hit_download_button {
+                if rect.contains(pos) {
+                    let sel = self.explore.sel;
+                    if sel < self.explore.hits.len() && !self.explore.added.contains(&sel) {
+                        return Action::AddHit(sel);
+                    }
+                }
+            }
+            return Action::None;
         }
 
         // Explore screen: avenue tabs, feed rail, result rows.
@@ -1046,11 +1105,13 @@ impl App {
                     let visible = (pos.y - self.hot.table_rows_y0) as usize;
                     let idx = self.explore.results_offset + visible;
                     if idx < self.explore.hits.len() {
+                        // First click selects; a second click on the same row
+                        // opens its info page (double-click to open).
                         let already = self.explore.sel == idx;
                         self.explore.sel = idx;
                         self.explore.focus = ExploreFocus::Results;
                         if already {
-                            return Action::AddHit(idx);
+                            self.open_hit_detail();
                         }
                     }
                 }
@@ -1402,11 +1463,44 @@ mod tests {
 
         app.set_explore_results(2, 0, outcome(vec![hit(Source::Apibay, 7)], false));
         assert!(app.explore.status.contains("1 results"));
-        // Enter on a result adds it.
+
+        // Enter on a result opens its info page (does NOT add directly).
+        assert_eq!(app.on_key(key(KeyCode::Enter)), Action::None);
+        assert_eq!(app.view, View::HitDetail);
+
+        // On the info page, Enter/Download adds it to the library.
         assert_eq!(app.on_key(key(KeyCode::Enter)), Action::AddHit(0));
-        // Esc walks back to the Library.
+        // Once recorded as added, Download is a no-op.
+        app.explore.added.insert(0);
+        assert_eq!(app.on_key(key(KeyCode::Enter)), Action::None);
+
+        // Esc returns to the results, then back to the Library.
         app.on_key(key(KeyCode::Esc));
-        assert_eq!(app.view, View::Home);
+        assert_eq!(app.view, View::Explore);
+    }
+
+    #[test]
+    fn explore_double_click_opens_hit_detail() {
+        let mut app = App::new();
+        app.enter_explore(false);
+        app.explore.hits = vec![hit(Source::Apibay, 1), hit(Source::Apibay, 2)];
+        app.explore.results_rows = 8;
+        app.hot.table_area = Some(ratatui::layout::Rect::new(0, 0, 40, 12));
+        app.hot.table_rows_y0 = 2;
+
+        let click = |row: u16| MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 5,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        // First click selects row 1 (no detail).
+        app.on_mouse(click(3)); // visible row 1 → idx 1
+        assert_eq!(app.explore.sel, 1);
+        assert_eq!(app.view, View::Explore);
+        // Second click on the same row opens its info page.
+        app.on_mouse(click(3));
+        assert_eq!(app.view, View::HitDetail);
     }
 
     #[test]
