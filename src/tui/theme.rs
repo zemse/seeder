@@ -20,6 +20,8 @@ use crate::search::Source;
 
 /// Primary brand / focus accent (teal).
 pub const ACCENT: Color = Color::Rgb(0x5e, 0xea, 0xd4);
+/// Dimmer accent (scrollbar thumb, secondary chrome).
+pub const ACCENT_DIM: Color = Color::Rgb(0x2f, 0x7d, 0x74);
 
 /// Default foreground for primary text.
 pub const TEXT: Color = Color::Rgb(0xc9, 0xd1, 0xd9);

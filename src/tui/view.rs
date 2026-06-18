@@ -470,28 +470,33 @@ fn render_feed_rail(f: &mut Frame, app: &mut App, area: Rect) {
     let inner = block.inner(area);
     f.render_widget(block, area);
 
+    // Record the rail viewport so input routing (which pane the wheel hits) and
+    // cursor-visibility clamping stay in sync with what's drawn.
+    app.hot.explore_rail_area = Some(inner);
+    app.explore.rail_rows = inner.height as usize;
+
     let feeds = app.explore.feeds();
     let rows = inner.height as usize;
     if rows == 0 || feeds.is_empty() {
         return;
     }
-
-    // Scroll so the rail cursor stays visible (the TPB tree is taller than the
-    // pane). Anchor a small margin above the cursor for context.
-    let cursor = app.explore.rail.min(feeds.len() - 1);
-    let offset = cursor.saturating_sub(rows.saturating_sub(2)).min(
-        feeds.len().saturating_sub(rows),
-    );
+    // Leave a column for the scrollbar when the tree overflows the pane.
+    let overflow = feeds.len() > rows;
+    let text_w = inner.width.saturating_sub(overflow as u16);
+    let offset = app
+        .explore
+        .rail_offset
+        .min(feeds.len().saturating_sub(rows));
 
     for (row, (i, feed)) in feeds.iter().enumerate().skip(offset).take(rows).enumerate() {
         let rect = Rect {
             x: inner.x,
             y: inner.y + row as u16,
-            width: inner.width,
+            width: text_w,
             height: 1,
         };
         let loaded = i == app.explore.feed && app.explore.searching.is_none();
-        let is_cursor = focused && i == cursor;
+        let is_cursor = focused && i == app.explore.rail;
         let style = if is_cursor {
             theme::selection()
         } else if loaded {
@@ -511,20 +516,8 @@ fn render_feed_rail(f: &mut Frame, app: &mut App, area: Rect) {
         app.hot.explore_feeds.push((rect, i));
     }
 
-    // A faint scrollbar hint when the list overflows.
-    if feeds.len() > rows {
-        let bar_x = inner.right().saturating_sub(1);
-        let track_h = inner.height;
-        let thumb = ((cursor * track_h as usize) / feeds.len()) as u16;
-        f.render_widget(
-            Paragraph::new(Span::styled("█", Style::new().fg(theme::FAINT))),
-            Rect {
-                x: bar_x,
-                y: inner.y + thumb.min(track_h.saturating_sub(1)),
-                width: 1,
-                height: 1,
-            },
-        );
+    if overflow {
+        draw_scrollbar(f, inner, offset, feeds.len(), rows);
     }
 }
 
@@ -534,6 +527,12 @@ fn render_results(f: &mut Frame, app: &mut App, area: Rect) {
     let block = theme::titled_panel(&title, focused);
     let inner = block.inner(area);
     f.render_widget(block, area);
+
+    // The header (+ its 1-row margin) sits above the scrollable rows.
+    let body_h = inner.height.saturating_sub(2) as usize;
+    app.explore.results_rows = body_h;
+    app.hot.table_area = Some(inner);
+    app.hot.table_rows_y0 = inner.y + 2;
 
     if app.explore.hits.is_empty() {
         let msg = if app.explore.busy {
@@ -547,42 +546,108 @@ fn render_results(f: &mut Frame, app: &mut App, area: Rect) {
         return;
     }
 
+    let total = app.explore.hits.len();
+    let overflow = total > body_h;
+    // Reserve a scrollbar column on the right when the list overflows.
+    let table_w = inner.width.saturating_sub(overflow as u16);
+    let table_area = Rect {
+        width: table_w,
+        ..inner
+    };
+
+    let sel = app.explore.sel;
     let rows: Vec<Row> = app
         .explore
         .hits
         .iter()
-        .map(|h| {
-            Row::new(vec![
+        .enumerate()
+        .map(|(i, h)| {
+            let gutter = if i == sel { "▌" } else { " " };
+            let row = Row::new(vec![
+                Cell::from(gutter).style(Style::new().fg(theme::ACCENT)),
                 Cell::from(h.name.clone()).style(Style::new().fg(theme::TEXT)),
                 Cell::from(h.info.clone().unwrap_or_default())
                     .style(Style::new().fg(theme::FAINT)),
                 Cell::from(format!("↑ {}", h.seeders)).style(Style::new().fg(theme::GREEN)),
                 Cell::from(format!("↓ {}", h.leechers)).style(Style::new().fg(theme::MUTED)),
                 Cell::from(h.size.clone()).style(Style::new().fg(theme::MUTED)),
-            ])
+            ]);
+            // Highlight the cursor row (when it's within the scrolled view).
+            if i == sel {
+                row.style(theme::selection())
+            } else {
+                row
+            }
         })
         .collect();
 
     let widths = [
+        Constraint::Length(1),
         Constraint::Min(20),
         Constraint::Length(14),
         Constraint::Length(9),
         Constraint::Length(8),
         Constraint::Length(11),
     ];
-    let table = Table::new(rows, widths)
-        .header(
-            Row::new(["Name", "", "Seeds", "Leech", "Size"])
-                .style(Style::new().fg(theme::MUTED).add_modifier(Modifier::BOLD))
-                .bottom_margin(1),
-        )
-        .row_highlight_style(theme::selection())
-        .highlight_symbol(Span::styled("▌ ", Style::new().fg(theme::ACCENT)));
+    let table = Table::new(rows, widths).header(
+        Row::new(["", "Name", "", "Seeds", "Leech", "Size"])
+            .style(Style::new().fg(theme::MUTED).add_modifier(Modifier::BOLD))
+            .bottom_margin(1),
+    );
 
-    f.render_stateful_widget(table, inner, &mut app.explore.table);
+    // Drive the viewport from our own scroll offset (selection is decoupled, so
+    // the wheel scrolls without moving the cursor). `select(None)` stops ratatui
+    // from auto-scrolling the offset back to the selected row.
+    let mut state = ratatui::widgets::TableState::default()
+        .with_offset(app.explore.results_offset.min(total.saturating_sub(1)));
+    f.render_stateful_widget(table, table_area, &mut state);
 
-    app.hot.table_area = Some(inner);
-    app.hot.table_rows_y0 = inner.y + 2;
+    if overflow {
+        // The scrollbar tracks the body rows only (below the header + margin).
+        let track = Rect {
+            x: inner.x,
+            y: inner.y + 2,
+            width: inner.width,
+            height: body_h as u16,
+        };
+        draw_scrollbar(f, track, app.explore.results_offset, total, body_h);
+    }
+}
+
+/// A 1-column scrollbar painted with cell backgrounds on the right edge of
+/// `area` (a glyph bar shows as separate ticks on terminals that pad rows). The
+/// thumb's size/position reflect `offset`/`total`/`visible`.
+fn draw_scrollbar(f: &mut Frame, area: Rect, offset: usize, total: usize, visible: usize) {
+    let track_h = area.height as usize;
+    if track_h == 0 || area.width == 0 || total <= visible {
+        return;
+    }
+    let thumb_h = ((track_h * visible) / total).max(1).min(track_h);
+    let max_off = total - visible;
+    let span = track_h - thumb_h;
+    // Round-to-nearest mapping of offset → thumb top; `checked_div` guards the
+    // (here unreachable) max_off == 0 case.
+    let top = (offset.min(max_off) * span + max_off / 2)
+        .checked_div(max_off)
+        .unwrap_or(0);
+    let x = area.right().saturating_sub(1);
+    for i in 0..track_h {
+        let in_thumb = i >= top && i < top + thumb_h;
+        let style = if in_thumb {
+            Style::new().bg(theme::ACCENT_DIM)
+        } else {
+            Style::new().bg(theme::TRACK)
+        };
+        f.render_widget(
+            Paragraph::new(Span::styled(" ", style)),
+            Rect {
+                x,
+                y: area.y + i as u16,
+                width: 1,
+                height: 1,
+            },
+        );
+    }
 }
 
 // ── Detail ──────────────────────────────────────────────────────────────────

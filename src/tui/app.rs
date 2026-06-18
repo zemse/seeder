@@ -64,9 +64,19 @@ pub struct ExploreState {
     pub feed: usize,
     /// Highlighted feed in the rail (committed into `feed` on load).
     pub rail: usize,
+    /// Top visible feed in the rail (scroll offset, independent of `rail`).
+    pub rail_offset: usize,
+    /// Rail viewport height in rows, recorded by the renderer for clamping.
+    pub rail_rows: usize,
     pub focus: ExploreFocus,
     pub hits: Vec<Hit>,
-    pub table: TableState,
+    /// Highlighted result row (keyboard cursor).
+    pub sel: usize,
+    /// Top visible result row (scroll offset, independent of `sel` — the wheel
+    /// moves this without moving the cursor, like a normal scroll view).
+    pub results_offset: usize,
+    /// Results viewport height in rows, recorded by the renderer for clamping.
+    pub results_rows: usize,
     /// Current search-box contents.
     pub query: String,
     /// `Some(query)` while showing search results (vs. a browse feed).
@@ -93,6 +103,39 @@ impl ExploreState {
     /// The feeds offered by the active avenue.
     pub fn feeds(&self) -> &'static [crate::search::Feed] {
         crate::search::feeds(self.source())
+    }
+
+    /// Largest valid results scroll offset for the current viewport.
+    fn max_results_offset(&self) -> usize {
+        self.hits.len().saturating_sub(self.results_rows.max(1))
+    }
+
+    /// Scroll the results just enough to keep the cursor (`sel`) on screen —
+    /// used after keyboard moves (the wheel scrolls without calling this).
+    fn reveal_sel(&mut self) {
+        let rows = self.results_rows.max(1);
+        if self.sel < self.results_offset {
+            self.results_offset = self.sel;
+        } else if self.sel >= self.results_offset + rows {
+            self.results_offset = self.sel + 1 - rows;
+        }
+        self.results_offset = self.results_offset.min(self.max_results_offset());
+    }
+
+    /// Largest valid rail scroll offset for the current viewport.
+    fn max_rail_offset(&self) -> usize {
+        self.feeds().len().saturating_sub(self.rail_rows.max(1))
+    }
+
+    /// Keep the rail cursor (`rail`) on screen after a keyboard move.
+    fn reveal_rail(&mut self) {
+        let rows = self.rail_rows.max(1);
+        if self.rail < self.rail_offset {
+            self.rail_offset = self.rail;
+        } else if self.rail >= self.rail_offset + rows {
+            self.rail_offset = self.rail + 1 - rows;
+        }
+        self.rail_offset = self.rail_offset.min(self.max_rail_offset());
     }
 }
 
@@ -260,6 +303,8 @@ pub struct HotZones {
     pub explore_avenues: Vec<(ratatui::layout::Rect, usize)>,
     /// Explore feed-rail entries → feed index.
     pub explore_feeds: Vec<(ratatui::layout::Rect, usize)>,
+    /// The Explore feed-rail inner area, for routing the wheel to the rail.
+    pub explore_rail_area: Option<ratatui::layout::Rect>,
 }
 
 pub struct App {
@@ -698,7 +743,7 @@ impl App {
     fn explore_move_down(&mut self) -> Action {
         self.move_explore(1);
         let n = self.explore.hits.len();
-        if n > 0 && self.explore.table.selected() == Some(n - 1) {
+        if n > 0 && self.explore.sel == n - 1 {
             return self.explore_next_page();
         }
         Action::None
@@ -789,11 +834,15 @@ impl App {
             KeyCode::Char('h') | KeyCode::Left => self.explore.focus = ExploreFocus::Rail,
             KeyCode::Char('j') | KeyCode::Down => return self.explore_move_down(),
             KeyCode::Char('k') | KeyCode::Up => self.move_explore(-1),
-            KeyCode::Char('g') => self.explore.table.select(Some(0)),
+            KeyCode::Char('g') => {
+                self.explore.sel = 0;
+                self.explore.reveal_sel();
+            }
             KeyCode::Char('G') => {
                 let n = self.explore.hits.len();
                 if n > 0 {
-                    self.explore.table.select(Some(n - 1));
+                    self.explore.sel = n - 1;
+                    self.explore.reveal_sel();
                 }
             }
             KeyCode::Char(']') => return self.explore_set_avenue(self.explore.avenue + 1),
@@ -803,12 +852,8 @@ impl App {
             KeyCode::Char(c @ '1'..='3') => {
                 return self.explore_set_avenue(c as usize - '1' as usize)
             }
-            KeyCode::Enter => {
-                if let Some(i) = self.explore.table.selected() {
-                    if i < self.explore.hits.len() {
-                        return Action::AddHit(i);
-                    }
-                }
+            KeyCode::Enter if self.explore.sel < self.explore.hits.len() => {
+                return Action::AddHit(self.explore.sel)
             }
             _ => {}
         }
@@ -822,6 +867,13 @@ impl App {
         }
         let cur = self.explore.rail as isize;
         self.explore.rail = (cur + delta).clamp(0, n as isize - 1) as usize;
+        self.explore.reveal_rail();
+    }
+
+    /// Scroll the rail viewport by `delta` rows without moving the cursor.
+    fn scroll_rail(&mut self, delta: isize) {
+        let max = self.explore.max_rail_offset() as isize;
+        self.explore.rail_offset = (self.explore.rail_offset as isize + delta).clamp(0, max) as usize;
     }
 
     fn move_explore(&mut self, delta: isize) {
@@ -829,9 +881,26 @@ impl App {
         if n == 0 {
             return;
         }
-        let cur = self.explore.table.selected().unwrap_or(0) as isize;
-        let next = (cur + delta).clamp(0, n as isize - 1);
-        self.explore.table.select(Some(next as usize));
+        let cur = self.explore.sel as isize;
+        self.explore.sel = (cur + delta).clamp(0, n as isize - 1) as usize;
+        self.explore.reveal_sel();
+    }
+
+    /// Scroll the results viewport by `delta` rows without moving the cursor,
+    /// fetching the next page when scrolling reaches the end of loaded content.
+    fn scroll_results(&mut self, delta: isize) -> Action {
+        let max = self.explore.max_results_offset() as isize;
+        self.explore.results_offset =
+            (self.explore.results_offset as isize + delta).clamp(0, max) as usize;
+        let rows = self.explore.results_rows.max(1);
+        if delta > 0
+            && self.explore.results_offset + rows >= self.explore.hits.len()
+            && self.explore.more
+            && !self.explore.busy
+        {
+            return self.explore_next_page();
+        }
+        Action::None
     }
 
     /// Fold one page of a single-source outcome into the results list — replacing
@@ -850,7 +919,8 @@ impl App {
         if let Some(e) = &outcome.error {
             if page == 0 {
                 self.explore.hits.clear();
-                self.explore.table.select(None);
+                self.explore.sel = 0;
+                self.explore.results_offset = 0;
             }
             self.explore.status = format!("{label}: {}", short_error(e));
             return;
@@ -858,9 +928,8 @@ impl App {
 
         if page == 0 {
             self.explore.hits = outcome.hits;
-            self.explore
-                .table
-                .select((!self.explore.hits.is_empty()).then_some(0));
+            self.explore.sel = 0;
+            self.explore.results_offset = 0;
         } else {
             self.explore.hits.extend(outcome.hits);
         }
@@ -888,20 +957,22 @@ impl App {
             x: m.column,
             y: m.row,
         };
+        // Wheel scrolls 3 rows at a time, routed to whichever Explore pane the
+        // pointer is over (the rail on the left, the results on the right).
+        const STEP: isize = 3;
         match m.kind {
             MouseEventKind::ScrollDown => {
                 if self.view == View::Explore {
-                    return self.explore_move_down();
+                    return self.explore_scroll(pos, STEP);
                 }
                 self.move_selection(1);
                 Action::None
             }
             MouseEventKind::ScrollUp => {
                 if self.view == View::Explore {
-                    self.move_explore(-1);
-                } else {
-                    self.move_selection(-1);
+                    return self.explore_scroll(pos, -STEP);
                 }
+                self.move_selection(-1);
                 Action::None
             }
             MouseEventKind::Down(MouseButton::Left) => self.on_click(pos),
@@ -911,6 +982,18 @@ impl App {
             }
             _ => Action::None,
         }
+    }
+
+    /// Route a wheel scroll to whichever Explore pane the pointer is over: the
+    /// feed rail on the left, otherwise the results pane.
+    fn explore_scroll(&mut self, pos: Position, delta: isize) -> Action {
+        if let Some(area) = self.hot.explore_rail_area {
+            if area.contains(pos) {
+                self.scroll_rail(delta);
+                return Action::None;
+            }
+        }
+        self.scroll_results(delta)
     }
 
     /// Track which Home table row the pointer is over, for hover highlighting.
@@ -959,13 +1042,15 @@ impl App {
             }
             if let Some(area) = self.hot.table_area {
                 if area.contains(pos) && pos.y >= self.hot.table_rows_y0 {
-                    let row = (pos.y - self.hot.table_rows_y0) as usize;
-                    if row < self.explore.hits.len() {
-                        let already = self.explore.table.selected() == Some(row);
-                        self.explore.table.select(Some(row));
+                    // Visible row → absolute index via the scroll offset.
+                    let visible = (pos.y - self.hot.table_rows_y0) as usize;
+                    let idx = self.explore.results_offset + visible;
+                    if idx < self.explore.hits.len() {
+                        let already = self.explore.sel == idx;
+                        self.explore.sel = idx;
                         self.explore.focus = ExploreFocus::Results;
                         if already {
-                            return Action::AddHit(row);
+                            return Action::AddHit(idx);
                         }
                     }
                 }
@@ -1259,8 +1344,41 @@ mod tests {
         assert!(!app.explore.more);
 
         // At the end with no more pages, j just stops — no fetch.
-        app.explore.table.select(Some(1));
+        app.explore.sel = 1;
         assert_eq!(app.on_key(key(KeyCode::Char('j'))), Action::None);
+    }
+
+    #[test]
+    fn explore_wheel_scrolls_offset_not_cursor_and_routes_by_pane() {
+        use ratatui::layout::Rect;
+        let mut app = App::new();
+        app.enter_explore(false); // TPB; rail = full category tree
+        app.explore.hits = (0..30).map(|i| hit(Source::Apibay, i)).collect();
+        app.explore.sel = 2;
+        app.explore.results_rows = 5;
+        app.explore.rail_rows = 5;
+        // Left rail vs right results panes (as the renderer would record them).
+        app.hot.explore_rail_area = Some(Rect::new(0, 4, 20, 10));
+        app.hot.table_area = Some(Rect::new(30, 4, 40, 10));
+
+        let wheel_down_at = |col: u16| MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: col,
+            row: 6,
+            modifiers: KeyModifiers::NONE,
+        };
+
+        // Wheel over the results pane scrolls the results offset, cursor stays.
+        app.on_mouse(wheel_down_at(40));
+        assert_eq!(app.explore.results_offset, 3); // STEP = 3
+        assert_eq!(app.explore.sel, 2); // cursor unmoved
+        assert_eq!(app.explore.rail_offset, 0); // rail untouched
+
+        // Wheel over the left rail scrolls the rail, not the results.
+        app.on_mouse(wheel_down_at(5));
+        assert_eq!(app.explore.rail_offset, 3);
+        assert_eq!(app.explore.results_offset, 3); // results untouched
+        assert_eq!(app.explore.rail, 0); // rail cursor unmoved
     }
 
     #[test]
